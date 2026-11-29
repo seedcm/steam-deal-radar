@@ -266,8 +266,13 @@ export class RadarService {
     const mergedIds = new Set(merged.map((deal) => deal.appId));
     for (const extra of extraDeals) if (!mergedIds.has(extra.appId)) merged.push(extra);
     // 部分页面失败时合并而不是替换，避免把没抓到的折扣从缓存里抹掉
-    if (partial) this.store.mergeDeals(merged);
-    else this.store.setDeals(merged);
+    if (partial) {
+      this.store.mergeDeals(merged);
+    } else {
+      this.store.setDeals(merged);
+      // 完整刷新后清掉已不在列表、也没关注的游戏的历史，避免状态文件无限膨胀
+      this.store.prunePriceHistory(new Set([...merged.map((deal) => deal.appId), ...watchlist.map((entry) => entry.appId)]));
+    }
 
     const notifications = planNotifications({ watchlist, quotes, lowestBefore, settings, now: startedAt });
     for (const notification of notifications) {

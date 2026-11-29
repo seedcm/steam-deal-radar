@@ -243,9 +243,43 @@ export class RadarStore {
     const samePoint = Boolean(last) && last.price === price && (last.currency ?? code) === code;
     if (!samePoint || this.now() - last.at > 6 * 3_600_000) {
       history.push({ at: this.now(), price, discount, currency: code });
-      if (history.length > 90) history.splice(0, history.length - 90);
+      // 关注的游戏保留更长的走势（详情页会看），其余只留最近 30 个点，
+      // 否则几百个游戏累积下来，快照会膨胀到几 MB，每次事件都要整体序列化。
+      const limit = this.isWatched(appId) ? 90 : 30;
+      if (history.length > limit) history.splice(0, history.length - limit);
       this.state.history[key] = history;
     }
+  }
+
+  /**
+   * 只保留当前折扣列表与关注项的价格历史/史低。
+   * 不清理的话，随着时间每个出现过的游戏都会留下最多 90 个价格点，
+   * 状态文件会涨到几 MB，每次防抖保存都要重新 stringify 一遍。
+   */
+  prunePriceHistory(keep: ReadonlySet<number>): void {
+    let changed = false;
+    const keepKey = (key: string) => keep.has(Number(key));
+    for (const key of Object.keys(this.state.history)) {
+      if (!keepKey(key)) {
+        delete this.state.history[key];
+        changed = true;
+      }
+    }
+    for (const key of Object.keys(this.state.lowest)) {
+      if (!keepKey(key)) {
+        delete this.state.lowest[key];
+        changed = true;
+      }
+    }
+    for (const bucket of Object.values(this.state.lowestByCurrency)) {
+      for (const key of Object.keys(bucket)) {
+        if (!keepKey(key)) {
+          delete bucket[key];
+          changed = true;
+        }
+      }
+    }
+    if (changed) this.scheduleSave();
   }
 
   snapshot(meta: Partial<Meta> = {}): Snapshot {
