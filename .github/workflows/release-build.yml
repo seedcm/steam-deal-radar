@@ -1,0 +1,83 @@
+name: release-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要补构建的 Release 标签（如 v1.7.3）
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+        env:
+          NODE_ENV: production
+
+      - name: Package NSIS installer
+        run: npx electron-builder --win --x64 --publish never
+        working-directory: apps/desktop
+        env:
+          NODE_ENV: production
+
+      - name: Upload to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh release
+          gh release upload "${{ inputs.tag }}" release/*.exe release/latest.yml --clobber
+
+  macos:
+    name: macOS zips
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+        env:
+          NODE_ENV: production
+
+      - name: Package macOS zips
+        run: npx electron-builder --mac zip --x64 --arm64 --publish never
+        working-directory: apps/desktop
+        env:
+          NODE_ENV: production
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Upload to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh release
+          gh release upload "${{ inputs.tag }}" release/*-mac.zip --clobber
