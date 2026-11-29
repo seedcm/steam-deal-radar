@@ -27,14 +27,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build
-        run: npm run build
-        env:
-          NODE_ENV: production
-
+      # dist:win 会先构建 core/ui 和主进程，再调用 electron-builder
       - name: Package NSIS installer
-        run: npx electron-builder --win --x64 --publish never
-        working-directory: apps/desktop
+        run: npm run dist:win
         env:
           NODE_ENV: production
 
@@ -68,7 +63,9 @@ jobs:
           NODE_ENV: production
 
       - name: Package macOS zips
-        run: npx electron-builder --mac zip --x64 --arm64 --publish never
+        run: |
+          node scripts/build-main.mjs
+          npx electron-builder --mac zip --x64 --arm64 --publish never
         working-directory: apps/desktop
         env:
           NODE_ENV: production
