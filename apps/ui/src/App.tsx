@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   REGIONS,
+  formatMoney,
   formatRelativeTime,
   pickDeals,
   regionCurrency,
@@ -13,7 +14,7 @@ import { AlertTriangle, Info, LayoutGrid, RefreshCw, Settings2, Sparkles, Star, 
 import { useRadar } from "./hooks/useRadar";
 import { TopBar } from "./components/TopBar";
 import { DealGrid } from "./components/DealGrid";
-import { WatchList } from "./components/WatchList";
+import { WatchList, dealFromQuote } from "./components/WatchList";
 import { CatalogView } from "./components/CatalogView";
 import { AccountView } from "./components/AccountView";
 import { SettingsView } from "./components/SettingsView";
@@ -63,7 +64,9 @@ export default function App() {
   const [view, setView] = useState<View>("deals");
   const [query, setQuery] = useState("");
   const [watchOnly, setWatchOnly] = useState(false);
-  const [selected, setSelected] = useState<Deal | null>(null);
+  // 只保存 appId：渲染时从最新的 deals / 关注报价 / 搜索命中里还原，刷新后详情不会停在旧快照
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedFallback, setSelectedFallback] = useState<Deal | null>(null);
   const [remoteHits, setRemoteHits] = useState<SearchHit[]>([]);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [freeMode, setFreeMode] = useState(false);
@@ -127,8 +130,9 @@ export default function App() {
       if (wish.status === "fulfilled") setWishlist(wish.value);
       await api.steamMarks(accountId);
       await radar.sync();
-    } catch {
-      /* 标记抓取失败不打断 */
+    } catch (error) {
+      // 鸿蒙等宿主没有 steam* 接口时，这里拿到的是可读提示而不是「未知方法」
+      radar.toast(error instanceof Error ? error.message : "刷新 Steam 收藏与游戏库失败", "error");
     }
   }, [accountId, radar]);
 
@@ -156,6 +160,30 @@ export default function App() {
   );
 
   const deals = snapshot?.deals ?? [];
+
+  const selectedDeal = useMemo(() => {
+    if (selectedId == null) return null;
+    const live = deals.find((deal) => deal.appId === selectedId);
+    if (live) return live;
+    const entry = snapshot?.watchlist.find((item) => item.appId === selectedId);
+    const fallback = selectedFallback?.appId === selectedId ? selectedFallback : undefined;
+    if (fallback) {
+      // 全站搜索命中的游戏不在本地库里：价格/详情保留搜索命中对象，名称图片可跟随关注条目更新
+      return entry ? { ...fallback, name: entry.name || fallback.name, image: entry.image ?? fallback.image } : fallback;
+    }
+    // 关注列表里的游戏可能不在当前折扣库里：用最新报价还原，避免抽屉停在点击时的旧价格
+    if (entry) return dealFromQuote(entry, snapshot?.watchQuotes[String(selectedId)]);
+    return null;
+  }, [deals, selectedFallback, selectedId, snapshot?.watchQuotes, snapshot?.watchlist]);
+
+  // 正在查看的游戏从列表/关注/搜索结果里都消失了：关闭抽屉，避免之后又“自动打开”
+  useEffect(() => {
+    if (selectedId != null && !selectedDeal) {
+      setSelectedId(null);
+      setSelectedFallback(null);
+    }
+  }, [selectedDeal, selectedId]);
+
   const categorySet = category > 0 ? category : 0;
   const filtered = useMemo(
     () =>
@@ -191,33 +219,50 @@ export default function App() {
   const lowIds = useMemo(() => {
     const ids = new Set<number>();
     const history = snapshot?.history ?? {};
-    const lowest = snapshot?.lowest ?? {};
+    // lowest 现在始终是当前区域货币；有分币种记录时只和同一币种比，避免跨币种误判史低
+    const lowest = snapshot?.lowestByCurrency?.[currency] ?? snapshot?.lowest ?? {};
     for (const deal of deals) {
-      const points = history[String(deal.appId)];
+      const points = (history[String(deal.appId)] ?? []).filter((point) => (point.currency ?? currency) === currency);
       const low = lowest[String(deal.appId)];
-      if (points && points.length >= 2 && low != null && low === deal.finalPrice) ids.add(deal.appId);
+      if (points.length >= 2 && low != null && (deal.currency ?? currency) === currency && low === deal.finalPrice) {
+        ids.add(deal.appId);
+      }
     }
     return ids;
-  }, [deals, snapshot?.history, snapshot?.lowest]);
+  }, [currency, deals, snapshot?.history, snapshot?.lowest, snapshot?.lowestByCurrency]);
 
   const selectedEntry = useMemo(
-    () => snapshot?.watchlist.find((item) => item.appId === selected?.appId),
-    [snapshot?.watchlist, selected?.appId],
+    () => snapshot?.watchlist.find((item) => item.appId === selectedId),
+    [snapshot?.watchlist, selectedId],
   );
 
-  const openDeal = useCallback((deal: Deal) => setSelected(deal), []);
+  const closeDetail = useCallback(() => {
+    setSelectedId(null);
+    setSelectedFallback(null);
+  }, []);
 
-  const inspectHit = useCallback(
-    async (hit: SearchHit) => {
-      setSelected(hitToDeal(hit));
-      try {
-        const details = await api.details(hit.appId);
-        if (details) setSelected((current) => (current?.appId === hit.appId ? { ...hitToDeal(hit), ...details } : current));
-      } catch {
-        /* 离线时保留基本信息 */
-      }
+  const openDeal = useCallback((deal: Deal) => {
+    setSelectedId(deal.appId);
+    setSelectedFallback(null);
+  }, []);
+
+  const inspectHit = useCallback(async (hit: SearchHit) => {
+    const base = hitToDeal(hit);
+    setSelectedId(hit.appId);
+    setSelectedFallback(base);
+    try {
+      const details = await api.details(hit.appId);
+      if (details) setSelectedFallback((current) => (current?.appId === hit.appId ? { ...base, ...details } : current));
+    } catch {
+      /* 离线时保留基本信息 */
+    }
+  }, []);
+
+  const handleToggleWatch = useCallback(
+    (deal: Pick<Deal, "appId" | "name" | "image">) => {
+      void radar.toggleWatch(deal);
     },
-    [],
+    [radar.toggleWatch],
   );
 
   const ensureWatched = useCallback(
@@ -231,41 +276,60 @@ export default function App() {
 
   const saveTarget = useCallback(
     async (appId: number, targetPrice?: number) => {
-      const deal = selected ?? deals.find((item) => item.appId === appId);
-      if (deal && !watchIds.has(appId)) {
-        await ensureWatched(deal);
+      const deal = selectedDeal?.appId === appId ? selectedDeal : deals.find((item) => item.appId === appId);
+      try {
+        if (deal && !watchIds.has(appId)) {
+          await ensureWatched(deal);
+        }
+        await api.updateWatch(appId, { targetPrice: targetPrice ?? null });
+        await radar.sync();
+        radar.toast(
+          targetPrice != null ? `目标价已设为 ${formatMoney(targetPrice, currency)}` : "已清除目标价",
+          "success",
+        );
+      } catch (error) {
+        radar.toast(error instanceof Error ? error.message : "保存目标价失败", "error");
       }
-      await api.updateWatch(appId, { targetPrice: targetPrice ?? null });
-      await radar.sync();
-      radar.toast(targetPrice ? `目标价已设为 ${(targetPrice / 100).toFixed(2)}` : "已清除目标价", "success");
     },
-    [deals, ensureWatched, radar, selected, watchIds],
+    [currency, deals, ensureWatched, radar, selectedDeal, watchIds],
   );
 
   const saveNote = useCallback(
     async (appId: number, note: string) => {
-      const deal = selected ?? deals.find((item) => item.appId === appId);
-      if (deal && !watchIds.has(appId)) await ensureWatched(deal);
-      await api.updateWatch(appId, { note });
-      await radar.sync();
-      radar.toast("备注已保存", "success");
+      const deal = selectedDeal?.appId === appId ? selectedDeal : deals.find((item) => item.appId === appId);
+      try {
+        if (deal && !watchIds.has(appId)) await ensureWatched(deal);
+        await api.updateWatch(appId, { note });
+        await radar.sync();
+        radar.toast("备注已保存", "success");
+      } catch (error) {
+        radar.toast(error instanceof Error ? error.message : "保存备注失败", "error");
+      }
     },
-    [deals, ensureWatched, radar, selected, watchIds],
+    [deals, ensureWatched, radar, selectedDeal, watchIds],
   );
 
   const setNotifyAny = useCallback(
     async (appId: number, notifyAny: boolean) => {
-      await api.updateWatch(appId, { notifyAny });
-      await radar.sync();
+      try {
+        await api.updateWatch(appId, { notifyAny });
+        await radar.sync();
+      } catch (error) {
+        radar.toast(error instanceof Error ? error.message : "保存提醒设置失败", "error");
+      }
     },
     [radar],
   );
 
   const removeWatch = useCallback(
     async (appId: number) => {
-      await api.unwatch(appId);
-      await radar.sync();
-      radar.toast("已取消关注");
+      try {
+        await api.unwatch(appId);
+        await radar.sync();
+        radar.toast("已取消关注");
+      } catch (error) {
+        radar.toast(error instanceof Error ? error.message : "取消关注失败", "error");
+      }
     },
     [radar],
   );
@@ -289,20 +353,28 @@ export default function App() {
   }, [radar]);
 
   const logoutSteam = useCallback(async () => {
-    await api.steamLogout();
-    await radar.sync();
-    radar.toast("已退出 Steam 登录", "info");
+    try {
+      await api.steamLogout();
+      await radar.sync();
+      radar.toast("已退出 Steam 登录", "info");
+    } catch (error) {
+      radar.toast(error instanceof Error ? error.message : "退出 Steam 登录失败", "error");
+    }
   }, [radar]);
 
   const watchWishlist = useCallback(
-    (item: { appId: number; name: string; capsule: string }) => {
+    async (item: { appId: number; name: string; capsule: string }) => {
       if (watchIds.has(item.appId)) {
         radar.toast(`${item.name} 已在关注列表`, "info");
         return;
       }
-      void api.watch({ appId: item.appId, name: item.name, image: item.capsule });
-      void radar.sync();
-      radar.toast(`已关注 ${item.name}`, "success");
+      try {
+        await api.watch({ appId: item.appId, name: item.name, image: item.capsule });
+        await radar.sync();
+        radar.toast(`已关注 ${item.name}`, "success");
+      } catch (error) {
+        radar.toast(error instanceof Error ? error.message : `关注 ${item.name} 失败`, "error");
+      }
     },
     [watchIds, radar],
   );
@@ -321,8 +393,12 @@ export default function App() {
 
   const updateTargetFromRow = useCallback(
     async (appId: number, targetPrice?: number) => {
-      await api.updateWatch(appId, { targetPrice: targetPrice ?? null });
-      await radar.sync();
+      try {
+        await api.updateWatch(appId, { targetPrice: targetPrice ?? null });
+        await radar.sync();
+      } catch (error) {
+        radar.toast(error instanceof Error ? error.message : "保存目标价失败", "error");
+      }
     },
     [radar],
   );
@@ -492,7 +568,7 @@ export default function App() {
                   watchIds={watchIds}
                   lowIds={lowIds}
                   onSelect={openDeal}
-                  onToggleWatch={(deal) => void radar.toggleWatch(deal)}
+                  onToggleWatch={handleToggleWatch}
                   fx={fx}
                   category={category}
                   regionKey={settings?.country ?? ""}
@@ -520,7 +596,7 @@ export default function App() {
                         isLow={false}
                         currency={currency}
                         onSelect={() => void inspectHit(hit)}
-                        onToggleWatch={(deal) => void radar.toggleWatch(deal)}
+                        onToggleWatch={handleToggleWatch}
                       />
                     ))}
                   </div>
@@ -542,7 +618,7 @@ export default function App() {
                   loading={booting}
                   offline={(snapshot?.meta.dealCount ?? 0) === 0}
                   onSelect={openDeal}
-                  onToggleWatch={(deal) => void radar.toggleWatch(deal)}
+                  onToggleWatch={handleToggleWatch}
                   onRefresh={() => void radar.refresh(true)}
                   fx={fx}
                   wishlistIds={wishlistIdSet}
@@ -559,7 +635,7 @@ export default function App() {
               watchIds={watchIds}
               lowIds={lowIds}
               onSelect={openDeal}
-              onToggleWatch={(deal) => void radar.toggleWatch(deal)}
+              onToggleWatch={handleToggleWatch}
               fx={fx}
               category={category}
               regionKey={settings?.country ?? ""}
@@ -629,24 +705,25 @@ export default function App() {
               onTestNotify={() => void api.testNotification()}
               onExport={() => void radar.exportData()}
               onImport={radar.importData}
+              onToast={radar.toast}
             />
           )}
         </div>
       </main>
 
-      {selected && (
+      {selectedDeal && (
         <DetailPanel
-          deal={selected}
+          deal={selectedDeal}
           entry={selectedEntry}
           currency={currency}
-          isLow={lowIds.has(selected.appId)}
+          isLow={lowIds.has(selectedDeal.appId)}
           translationTarget={settings?.translationTarget}
           translationProvider={settings?.translationProvider}
           language={settings?.language}
           fx={fx}
-          history={snapshot?.history[String(selected.appId)] ?? []}
-          onClose={() => setSelected(null)}
-          onToggleWatch={(deal) => void radar.toggleWatch(deal)}
+          history={snapshot?.history[String(selectedDeal.appId)] ?? []}
+          onClose={closeDetail}
+          onToggleWatch={handleToggleWatch}
           onSaveTarget={(appId, targetPrice) => void saveTarget(appId, targetPrice)}
           onSaveNote={(appId, note) => void saveNote(appId, note)}
           onNotifyAny={(appId, value) => void setNotifyAny(appId, value)}

@@ -103,11 +103,17 @@ export function DetailPanel({
   const developers = details?.developers ?? deal.developers;
   const discount = deal.discountPercent || details?.discountPercent || 0;
 
+  // 历史点可能记录于其他区域货币：只展示与当前币种一致的，避免把旧币种数值当成本区域价格
+  const visibleHistory = useMemo(
+    () => history.filter((point) => (point.currency ?? currency) === currency),
+    [history, currency],
+  );
+
   const historyStats = useMemo(() => {
-    if (history.length === 0) return null;
-    const prices = history.map((point) => point.price);
-    return { min: Math.min(...prices), max: Math.max(...prices), count: history.length };
-  }, [history]);
+    if (visibleHistory.length === 0) return null;
+    const prices = visibleHistory.map((point) => point.price);
+    return { min: Math.min(...prices), max: Math.max(...prices), count: visibleHistory.length };
+  }, [visibleHistory]);
 
   const flushNote = () => {
     if (note !== (entry?.note ?? "") && (entry || note.trim())) onSaveNote(deal.appId, note);
@@ -304,7 +310,7 @@ export function DetailPanel({
                 )}
               </span>
             </div>
-            {history.length > 0 && (
+            {visibleHistory.length > 0 && (
               <div className="seg seg--sm" style={{ marginBottom: 8 }}>
                 <button type="button" className={historyTab === "chart" ? "is-active" : ""} onClick={() => setHistoryTab("chart")}>
                   走势图
@@ -315,9 +321,9 @@ export function DetailPanel({
               </div>
             )}
 
-            {historyTab === "list" && history.length > 0 ? (
+            {historyTab === "list" && visibleHistory.length > 0 ? (
               <div className="history-list">
-                {[...history].reverse().map((point) => {
+                {[...visibleHistory].reverse().map((point) => {
                   const isMin = historyStats && point.price === historyStats.min;
                   const regions =
                     fx?.rates && currency
@@ -345,7 +351,7 @@ export function DetailPanel({
                 })}
               </div>
             ) : (
-              <Sparkline points={history} currency={currency} rates={fx?.rates} />
+              <Sparkline points={visibleHistory} currency={currency} rates={fx?.rates} />
             )}
           </div>
 

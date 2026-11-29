@@ -28,7 +28,8 @@ export const api = {
   updateSettings: (patch: Partial<Settings>) => invoke("updateSettings", { patch }) as Promise<Settings>,
   search: (term: string) => invoke("search", { term }) as Promise<SearchHit[]>,
   details: (appId: number) => invoke("details", { appId }) as Promise<Deal | null>,
-  detailsZh: (appId: number) => invoke("detailsZh", { appId }) as Promise<Deal | null>,
+  // 鸿蒙等精简宿主可能没有中文名接口：属于可选增强，失败时按“没有数据”处理
+  detailsZh: (appId: number) => invoke("detailsZh", { appId }).catch(() => null) as Promise<Deal | null>,
   steamMarks: (steamId?: string) => invoke("steamMarks", { steamId }) as Promise<SteamMarks | null>,
   reviews: (appId: number, next?: Record<string, string>, language?: string) =>
     invoke("reviews", { appId, next, language }) as Promise<ReviewPage>,
@@ -41,7 +42,8 @@ export const api = {
   exportData: () => invoke("exportData") as Promise<string>,
   catalog: (term = "", page = 0, options?: { free?: boolean; category?: number }) =>
     invoke("catalog", { term, page, ...options }) as Promise<Deal[]>,
-  fxRates: () => invoke("fxRates") as Promise<Record<string, number> | null>,
+  // 汇率同样属于可选增强；宿主没实现时退回“无汇率”，不要弹「未知方法」
+  fxRates: () => invoke("fxRates").catch(() => null) as Promise<Record<string, number> | null>,
   steamLogin: () => invoke("steamLogin") as Promise<SteamAccount>,
   steamLogout: () => invoke("steamLogout") as Promise<void>,
   steamProfile: (steamId: string) => invoke("steamProfile", { steamId }) as Promise<SteamAccount>,

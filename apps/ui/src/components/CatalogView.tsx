@@ -40,13 +40,15 @@ export function CatalogView({
 }: CatalogViewProps) {
   const [items, setItems] = useState<Deal[]>([]);
   const [page, setPage] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
   const queryRef = useRef(query);
   queryRef.current = query;
   const categoryRef = useRef(category);
   categoryRef.current = category;
+  const loadedRef = useRef(false);
+  const regionRef = useRef(regionKey);
 
   const load = async (term: string, nextPage: number, replace: boolean, categoryNow: number) => {
     const id = ++requestId.current;
@@ -72,19 +74,27 @@ export function CatalogView({
     }
   };
 
+  // 搜索词 / 类别变化后防抖重载；首次挂载只发一次，并直接带上最新的 query / category
+  // （以前挂载时会先发一次忽略筛选条件的请求，500ms 后再发一次，造成重复请求和结果闪烁）
   useEffect(() => {
-    void load("", 0, true, 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [variant, regionKey]);
-
-  // 顶栏搜索输入或类别变化时，防抖后重新加载当前页
-  useEffect(() => {
+    const delay = loadedRef.current ? 500 : 0;
     const timer = setTimeout(() => {
+      loadedRef.current = true;
       void load(queryRef.current, 0, true, categoryRef.current);
-    }, 500);
+    }, delay);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, category]);
+  }, [query, category, variant]);
+
+  // 区域变化：立刻按当前筛选条件重载，并先清空旧区域结果，避免闪一下旧币种/未过滤的数据
+  useEffect(() => {
+    if (regionRef.current === regionKey) return;
+    regionRef.current = regionKey;
+    setItems([]);
+    setPage(0);
+    void load(queryRef.current, 0, true, categoryRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [regionKey]);
 
   const title = variant === "free" ? "免费游戏" : "全部游戏";
   const subtitle = variant === "free" ? "免费开玩 · 按好评排序" : "完整目录（含非打折）· 按好评排序";
@@ -134,8 +144,8 @@ export function CatalogView({
               watched={watchIds.has(deal.appId)}
               isLow={lowIds.has(deal.appId)}
               currency={currency}
-              onSelect={() => onSelect(deal)}
-              onToggleWatch={(item) => onToggleWatch(item)}
+              onSelect={onSelect}
+              onToggleWatch={onToggleWatch}
               fx={fx}
               wishlisted={wishlistIds?.has(deal.appId)}
               inCart={cartIds?.has(deal.appId)}

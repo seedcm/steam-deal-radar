@@ -170,10 +170,17 @@ export function useRadar() {
   }, [toast]);
 
   const importData = useCallback(
-    async (json: string) => {
-      await api.importData(json);
-      await sync();
-      toast("数据已导入", "success");
+    async (json: string): Promise<boolean> => {
+      try {
+        // core 的 importState 会对非法 JSON / 非本应用备份 / watchlist 结构错误抛异常
+        await api.importData(json);
+        await sync();
+        toast("数据已导入", "success");
+        return true;
+      } catch (error) {
+        toast(error instanceof Error ? error.message : "导入失败，请确认这是本应用导出的备份", "error");
+        return false;
+      }
     },
     [sync, toast],
   );

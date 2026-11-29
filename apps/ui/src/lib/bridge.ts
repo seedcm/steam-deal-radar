@@ -225,8 +225,39 @@ export function getBridge(): RadarBridge {
 export const isDesktop = (): boolean => getBridge().platform === "electron";
 export const isHarmony = (): boolean => getBridge().platform === "harmony";
 
+/** 精简宿主（如鸿蒙）没实现某些方法时，把「未知方法: xxx」翻译成用户能看懂的话 */
+const METHOD_LABELS: Partial<Record<RadarMethod, string>> = {
+  catalog: "浏览 Steam 商店目录",
+  search: "搜索 Steam 商店",
+  details: "读取游戏详情",
+  reviews: "读取 Steam 评价",
+  fxRates: "汇率换算",
+  detailsZh: "获取中文游戏名",
+  saveExport: "保存导出文件",
+  steamLogin: "Steam 登录",
+  steamLogout: "退出 Steam 登录",
+  steamProfile: "读取 Steam 资料",
+  steamMarks: "读取 Steam 收藏与购物车标记",
+  steamLibrary: "读取 Steam 游戏库",
+  steamWishlist: "读取 Steam 愿望单",
+  installUpdate: "应用内更新",
+};
+
+function readableInvokeError(method: RadarMethod, error: unknown): Error {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  if (/未知方法|unknown method|method not found|not implemented/i.test(raw)) {
+    const label = METHOD_LABELS[method] ?? "该功能";
+    return new Error(`当前平台暂不支持「${label}」，请改用桌面端或更新客户端`);
+  }
+  return error instanceof Error ? error : new Error(raw || "操作失败");
+}
+
 export async function invoke<M extends RadarMethod>(method: M, payload?: unknown): Promise<RadarResult<M>> {
-  return (await getBridge().invoke(method, payload)) as RadarResult<M>;
+  try {
+    return (await getBridge().invoke(method, payload)) as RadarResult<M>;
+  } catch (error) {
+    throw readableInvokeError(method, error);
+  }
 }
 
 export function onEvent(listener: Listener): () => void {

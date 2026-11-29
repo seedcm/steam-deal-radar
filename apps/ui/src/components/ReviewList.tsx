@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GameReview, ReviewType } from "@radar/core";
 import { TRANSLATION_TARGETS, filterReviews, friendlyError } from "@radar/core";
 import { ChevronDown, Languages, Laugh, Loader2, MessageSquare, RefreshCw, ThumbsUp } from "lucide-react";
@@ -73,25 +73,32 @@ export function ReviewList({ appId, summary, reviewPercent, defaultTarget, trans
   const [language, setLanguage] = useState(defaultLanguage ?? "schinese");
   const [target, setTarget] = useState(defaultTarget || "zh-CN");
   const [translations, setTranslations] = useState<Record<string, TranslationState>>({});
+  const requestId = useRef(0);
 
   const load = useCallback(
     async (cursor?: Record<string, string>) => {
+      const id = ++requestId.current;
       setLoading(true);
       setError(null);
       try {
         const page = await api.reviews(appId, cursor, language);
+        // 切换语言/游戏后旧请求才返回：直接丢弃，避免旧语言的评价混进新列表
+        if (requestId.current !== id) return;
         setReviews((previous) => dedupe([...previous, ...page.reviews]));
         setNext(page.next);
       } catch (err) {
+        if (requestId.current !== id) return;
         setError(friendlyError(err));
       } finally {
-        setLoading(false);
+        if (requestId.current === id) setLoading(false);
       }
     },
     [appId, language],
   );
 
   useEffect(() => {
+    // 先作废在途请求，再清空当前列表与分页游标
+    requestId.current += 1;
     setReviews([]);
     setNext(undefined);
     setTranslations({});

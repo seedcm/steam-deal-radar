@@ -22,7 +22,8 @@ interface WatchListProps {
   category?: number;
 }
 
-function dealFromQuote(entry: WatchEntry, quote?: WatchQuote): Deal {
+/** 关注条目 + 最新报价还原成 Deal，供关注页和详情抽屉共用 */
+export function dealFromQuote(entry: WatchEntry, quote?: WatchQuote): Deal {
   return {
     appId: entry.appId,
     name: quote?.name ?? entry.name,
@@ -31,6 +32,7 @@ function dealFromQuote(entry: WatchEntry, quote?: WatchQuote): Deal {
     originalPrice: quote?.originalPrice,
     finalPrice: quote?.price,
     finalPriceText: quote?.priceText,
+    currency: quote?.currency,
     platforms: { windows: true, mac: false, linux: false },
     storeUrl: quote?.storeUrl ?? `https://store.steampowered.com/app/${entry.appId}`,
   };

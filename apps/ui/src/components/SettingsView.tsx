@@ -27,7 +27,9 @@ interface SettingsViewProps {
   onRefresh: () => void;
   onTestNotify: () => void;
   onExport: () => void;
-  onImport: (json: string) => Promise<void>;
+  onImport: (json: string) => Promise<boolean>;
+  /** 导入失败等需要提示的场景 */
+  onToast?: (message: string, tone?: "info" | "error" | "success") => void;
 }
 
 const REFRESH_OPTIONS = [
@@ -68,6 +70,7 @@ export function SettingsView({
   onTestNotify,
   onExport,
   onImport,
+  onToast,
 }: SettingsViewProps) {
   const [importOpen, setImportOpen] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -79,15 +82,29 @@ export function SettingsView({
 
   const region = REGIONS.find((item) => item.code === settings.country);
 
-  const handleFile = async (file: File | undefined) => {
-    if (!file) return;
+  const runImport = async (json: string) => {
     setImportBusy(true);
     try {
-      await onImport(await file.text());
+      const ok = await onImport(json);
+      // 失败原因已由 useRadar.importData 统一 toast；这里保留弹窗内容方便修改后重试
+      if (!ok) return;
       setImportOpen(false);
       setImportText("");
+    } catch (error) {
+      onToast?.(error instanceof Error ? error.message : "导入失败，请确认这是本应用导出的备份", "error");
     } finally {
       setImportBusy(false);
+      // 清空文件输入，否则再次选择同一个文件不会触发 change
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const handleFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      await runImport(await file.text());
+    } catch (error) {
+      onToast?.(error instanceof Error ? error.message : "读取备份文件失败", "error");
     }
   };
 
@@ -540,16 +557,7 @@ export function SettingsView({
                 type="button"
                 className="btn btn--sm btn--primary"
                 disabled={!importText.trim() || importBusy}
-                onClick={async () => {
-                  setImportBusy(true);
-                  try {
-                    await onImport(importText);
-                    setImportOpen(false);
-                    setImportText("");
-                  } finally {
-                    setImportBusy(false);
-                  }
-                }}
+                onClick={() => void runImport(importText)}
               >
                 导入
               </button>

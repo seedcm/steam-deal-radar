@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { Deal } from "@radar/core";
 import { convertMoney, formatCountdown, formatMoney } from "@radar/core";
 import { Star, ThumbsUp } from "lucide-react";
@@ -18,7 +19,7 @@ interface DealCardProps {
   inCart?: boolean;
 }
 
-export function DealCard({ deal, watched, isLow, currency, onSelect, onToggleWatch, fx, wishlisted, inCart }: DealCardProps) {
+export const DealCard = memo(function DealCard({ deal, watched, isLow, currency, onSelect, onToggleWatch, fx, wishlisted, inCart }: DealCardProps) {
   const finalText = deal.finalPriceText ?? formatMoney(deal.finalPrice, deal.currency ?? currency);
   const originalText = deal.originalPriceText ?? formatMoney(deal.originalPrice, deal.currency ?? currency);
   const countdown = formatCountdown(deal.discountEndsAt);
@@ -95,4 +96,4 @@ export function DealCard({ deal, watched, isLow, currency, onSelect, onToggleWat
       </div>
     </div>
   );
-}
+});
