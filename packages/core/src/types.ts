@@ -48,6 +48,8 @@ export interface PricePoint {
   at: number;
   price: number;
   discount: number;
+  /** 记录这条价格时使用的区域货币，用于切区后避免把旧币种数值当成新币种 */
+  currency?: string;
 }
 
 export interface WatchQuote {
@@ -60,6 +62,8 @@ export interface WatchQuote {
   image?: string;
   storeUrl: string;
   priceText?: string;
+  /** 报价所属的货币；缺省时按当前区域解释 */
+  currency?: string;
 }
 
 export interface WatchEntry {
@@ -156,8 +160,10 @@ export interface Snapshot {
   watchQuotes: Record<string, WatchQuote>;
   settings: Settings;
   meta: Meta;
-  /** appId -> 历史最低折后价（分） */
+  /** appId -> 历史最低折后价（分），始终是当前区域货币 */
   lowest: Record<string, number>;
+  /** 货币 -> (appId -> 历史最低价)，切换区域时用它还原对应币种的史低 */
+  lowestByCurrency: Record<string, Record<string, number>>;
   history: Record<string, PricePoint[]>;
 }
 

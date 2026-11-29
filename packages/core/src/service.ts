@@ -78,6 +78,7 @@ function toQuote(deal: Deal, at: number): WatchQuote {
     image: deal.image,
     storeUrl: deal.storeUrl,
     priceText: deal.finalPriceText,
+    currency: deal.currency,
   };
 }
 
@@ -98,6 +99,8 @@ export class RadarService {
   private version: string;
   private platform: Meta["platform"];
   private inflight: Promise<RefreshResult> | null = null;
+  private inflightKey: string | null = null;
+  private inflightToken: object | null = null;
   private refreshing = false;
   private succeeded = false;
   private lastError: string | null = null;
@@ -129,13 +132,32 @@ export class RadarService {
     });
   }
 
-  /** 手动/定时/启动刷新。并发调用会复用同一个进行中的任务。 */
+  /** 手动/定时/启动刷新。同一批设置下的并发调用复用同一个任务。 */
   refresh(): Promise<RefreshResult> {
-    if (this.inflight) return this.inflight;
+    const key = this.settingsKey();
+    if (this.inflight && this.inflightKey === key) return this.inflight;
+    // 区域/语言/页数在刷新途中被改掉时，不能把旧区域结果当新区域用：等上一轮结束再按新设置抓一次
+    return this.startRefresh(key, this.inflight ?? undefined);
+  }
+
+  private settingsKey(): string {
+    const { country, language, fetchPages } = this.store.settings;
+    return `${country}|${language}|${fetchPages}`;
+  }
+
+  private startRefresh(key: string, after?: Promise<RefreshResult>): Promise<RefreshResult> {
+    const token = {};
+    this.inflightKey = key;
+    this.inflightToken = token;
     this.refreshing = true;
-    this.inflight = this.doRefresh()
-      .catch((error) => {
+    const task: Promise<RefreshResult> = (async () => {
+      if (after) await after.catch(() => undefined);
+      return this.doRefresh();
+    })()
+      .catch(async (error) => {
         this.lastError = errorMessage(error);
+        this.store.state.lastRefreshError = this.lastError;
+        await this.store.flush().catch(() => undefined);
         return {
           ok: false,
           error: this.lastError,
@@ -146,10 +168,15 @@ export class RadarService {
         } satisfies RefreshResult;
       })
       .finally(() => {
-        this.inflight = null;
-        this.refreshing = false;
+        if (this.inflightToken === token) {
+          this.inflight = null;
+          this.inflightKey = null;
+          this.inflightToken = null;
+          this.refreshing = false;
+        }
       });
-    return this.inflight;
+    this.inflight = task;
+    return task;
   }
 
   private async doRefresh(): Promise<RefreshResult> {
@@ -178,6 +205,8 @@ export class RadarService {
       .then((body) => parseFeaturedSpecials(JSON.parse(body)))
       .catch(() => [] as Deal[]);
 
+    // 有任何一页失败都算“不完整刷新”：保留旧缓存，并如实上报，而不是悄悄把列表缩小
+    const partial = fetchErrors.length > 0;
     if (deals.length === 0) deals = featured;
     deals = this.decorate(deals, featured);
 
@@ -185,7 +214,7 @@ export class RadarService {
       const detail = fetchErrors[0] ? `（${fetchErrors[0]}）` : "";
       this.lastError = `无法从 Steam 获取折扣数据${detail}，请检查网络或代理后重试`;
       this.store.state.lastRefreshError = this.lastError;
-      await this.store.flush();
+      await this.store.flush().catch(() => undefined);
       return {
         ok: false,
         error: this.lastError,
@@ -206,13 +235,14 @@ export class RadarService {
     }
 
     // 不在当页折扣列表里的关注项，逐个查询详情以刷新价格
+    const extraDeals: Deal[] = [];
     const missing = watchlist.filter((entry) => !quotes[entry.appId]).slice(0, MAX_WATCH_PRICE_CHECKS);
     await mapLimit(missing, 3, async (entry) => {
       try {
         const body = await this.http(buildAppDetailsUrl(entry.appId, opts));
         const deal = parseAppDetails(body, entry.appId);
         if (!deal) return;
-        this.store.mergeDeals([deal]);
+        extraDeals.push(deal);
         if (deal.finalPrice != null) quotes[entry.appId] = toQuote(deal, this.now());
       } catch (error) {
         console.warn(`[radar] 刷新关注项 ${entry.appId} 失败: ${errorMessage(error)}`);
@@ -220,19 +250,24 @@ export class RadarService {
     });
 
     for (const deal of deals) {
-      if (deal.finalPrice != null && deal.finalPrice > 0) this.store.recordPrice(deal.appId, deal.finalPrice, deal.discountPercent);
+      if (deal.finalPrice != null) this.store.recordPrice(deal.appId, deal.finalPrice, deal.discountPercent, deal.currency ?? currency);
     }
-    for (const quote of Object.values(quotes)) this.store.recordPrice(quote.appId, quote.price, quote.discount);
+    for (const quote of Object.values(quotes)) {
+      this.store.recordPrice(quote.appId, quote.price, quote.discount, quote.currency ?? currency);
+    }
 
     for (const quote of Object.values(quotes)) this.store.setQuote(quote);
 
     const previous = new Map(this.store.deals.map((deal) => [deal.appId, deal]));
-    this.store.setDeals(
-      deals.map((deal) => {
-        const old = previous.get(deal.appId);
-        return old ? { ...old, ...compact(deal) } : deal;
-      }),
-    );
+    const merged = deals.map((deal) => {
+      const old = previous.get(deal.appId);
+      return old ? { ...old, ...compact(deal) } : deal;
+    });
+    const mergedIds = new Set(merged.map((deal) => deal.appId));
+    for (const extra of extraDeals) if (!mergedIds.has(extra.appId)) merged.push(extra);
+    // 部分页面失败时合并而不是替换，避免把没抓到的折扣从缓存里抹掉
+    if (partial) this.store.mergeDeals(merged);
+    else this.store.setDeals(merged);
 
     const notifications = planNotifications({ watchlist, quotes, lowestBefore, settings, now: startedAt });
     for (const notification of notifications) {
@@ -252,15 +287,19 @@ export class RadarService {
       if (deal.finalPrice != null && low != null && deal.finalPrice < low) newLowCount += 1;
     }
 
+    const partialError = partial
+      ? `部分页面抓取失败（${fetchErrors.length}/${pages.length}），已保留上次数据：${fetchErrors[0]}`
+      : null;
     this.succeeded = true;
-    this.lastError = null;
+    this.lastError = partialError;
     this.store.state.lastRefreshAt = startedAt;
-    this.store.state.lastRefreshError = null;
+    this.store.state.lastRefreshError = partialError;
     await this.store.flush();
 
     return {
-      ok: true,
-      dealCount: deals.length,
+      ok: !partial,
+      error: partialError ?? undefined,
+      dealCount: this.store.deals.length,
       newLowCount,
       notifications,
       finishedAt: startedAt,
@@ -466,9 +505,13 @@ export class RadarService {
     const body = await this.http(buildAppDetailsUrl(appId, { country: "cn", language: "schinese" }));
     const deal = parseAppDetails(body, appId);
     if (!deal) return null;
-    this.store.mergeDeals([deal]);
+    // 只借用中文名：人民币价格不能写回当前区域的缓存
+    const existing = this.store.deals.find((item) => item.appId === appId);
+    if (!existing) return deal;
+    const patched: Deal = { ...existing, name: deal.name };
+    this.store.mergeDeals([patched]);
     this.store.scheduleSave();
-    return deal;
+    return patched;
   }
 
   /** 登录后的收藏/购物车标记：愿望单来自 wishlistdata，购物车解析商店购物车页面 */

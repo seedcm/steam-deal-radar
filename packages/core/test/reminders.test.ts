@@ -161,3 +161,35 @@ describe("inQuietHours", () => {
     expect(inQuietHours({ enabled: true, start: 8, end: 8 }, at(8))).toBe(false);
   });
 });
+
+describe("提醒边界（回归）", () => {
+  it("目标价 0 元（免费提醒）也能触发", () => {
+    const result = planNotifications({
+      watchlist: [entry({ targetPrice: 0 })],
+      quotes: { "1245620": quote({ price: 0, discount: 100 }) },
+      lowestBefore: {},
+      settings: settings(),
+      now: NOW,
+    });
+    expect(result).toHaveLength(1);
+    expect(result[0]!.kind).toBe("target");
+  });
+
+  it("单轮上限优先保留到价提醒，而不是被高折扣挤掉", () => {
+    const watchlist = Array.from({ length: 6 }, (_, index) =>
+      entry({ appId: 100 + index, name: `Game ${index}`, targetPrice: index === 5 ? 1000 : undefined, notifyAny: true }),
+    );
+    const map: Record<string, WatchQuote> = {};
+    watchlist.forEach((item, index) => {
+      map[String(item.appId)] = quote({
+        appId: item.appId,
+        name: item.name,
+        price: index === 5 ? 900 : 1000,
+        discount: index === 5 ? 30 : 90,
+      });
+    });
+    const result = planNotifications({ watchlist, quotes: map, lowestBefore: {}, settings: settings(), now: NOW });
+    expect(result).toHaveLength(5);
+    expect(result.some((notification) => notification.kind === "target" && notification.appId === 105)).toBe(true);
+  });
+});

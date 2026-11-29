@@ -350,3 +350,43 @@ describe("目录与账号解析", () => {
     expect(parseWishlistData("not json")).toEqual([]);
   });
 });
+
+describe("解析健壮性（回归）", () => {
+  const ROW = (inner: string, appId = 999, price = 0) =>
+    `<a data-ds-appid="${appId}"><span class="title">Game ${appId}</span><div class="search_price_discount_combined" data-price-final="${price}">${inner}</div></a>`;
+
+  it("100% 折扣不会算出 NaN 原价", () => {
+    const html = ROW(
+      '<div class="discount_block" data-price-final="0" data-discount="100"><div class="discount_pct">-100%</div><div class="discount_final_price">免费</div></div>',
+    );
+    const [deal] = parseSearchResults(html, "CNY");
+    expect(deal!.finalPrice).toBe(0);
+    expect(deal!.originalPrice).toBeUndefined();
+  });
+
+  it("原价优先取页面文本，不再靠整数折扣反推", () => {
+    const html = ROW(
+      '<div class="discount_block" data-price-final="2099" data-discount="58"><div class="discount_pct">-58%</div><div class="discount_original_price">49,49€</div><div class="discount_final_price">20,99€</div></div>',
+      777,
+      2099,
+    );
+    const [deal] = parseSearchResults(html, "EUR");
+    expect(deal!.finalPrice).toBe(2099);
+    expect(deal!.originalPrice).toBe(4949);
+  });
+
+  it("评测时长千分位不会被解析成 NaN", () => {
+    const page = parseReviewsHtml(REVIEWS_HTML.replace("157.6 hrs on record", "13,084.9 hrs on record"));
+    expect(page.reviews[0]!.playtimeHours).toBe(13084.9);
+  });
+
+  it("非法 HTML 实体不会抛错", () => {
+    expect(() => decodeEntities("&#1114112;")).not.toThrow();
+    expect(decodeEntities("&#1114112;")).toBe("\uFFFD");
+  });
+
+  it("storesearch 的 metascore 不再冒充 Steam 好评率", () => {
+    const hits = parseStoreSearch({ items: [{ type: "app", id: 1245620, name: "ELDEN RING", metascore: "94" }] });
+    expect(hits[0]!.reviewPercent).toBeUndefined();
+  });
+});

@@ -14,7 +14,7 @@
 
 | method | payload | 返回 |
 | --- | --- | --- |
-| `snapshot` | — | `Snapshot`（deals / watchlist / watchQuotes / settings / meta / lowest / history） |
+| `snapshot` | — | `Snapshot`（deals / watchlist / watchQuotes / settings / meta / lowest / lowestByCurrency / history） |
 | `refresh` | — | `{ ok, error?, dealCount, newLowCount, notifications, finishedAt }` |
 | `watch` | `{ appId, name, image?, targetPrice? }` | `WatchEntry` |
 | `unwatch` | `{ appId }` | `boolean` |

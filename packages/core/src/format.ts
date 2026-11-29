@@ -74,6 +74,33 @@ export function formatMoney(minor: number | undefined | null, currency: string):
   }
 }
 
+/**
+ * 从 Steam 展示文本里解析金额（分）。兼容 "¥ 59.00" / "49,49€" / "$1,234.56" / "1.234,56 €"。
+ * 优先用于原价：Steam 的整数折扣是四舍五入过的，反推会有偏差，100% 折扣还会除零。
+ */
+export function parseMoneyText(text: string | undefined | null): number | undefined {
+  if (!text) return undefined;
+  const raw = String(text).replace(/[^\d.,-]/g, "");
+  if (!raw) return undefined;
+  const negative = raw.trimStart().startsWith("-");
+  const body = raw.replace(/-/g, "");
+  if (!body) return undefined;
+  const lastComma = body.lastIndexOf(",");
+  const lastDot = body.lastIndexOf(".");
+  let normalized = body;
+  if (lastComma >= 0 && lastDot >= 0) {
+    // 两种分隔符都有时，靠后的那个是小数点
+    normalized = lastComma > lastDot ? body.replace(/\./g, "").replace(",", ".") : body.replace(/,/g, "");
+  } else if (lastComma >= 0) {
+    normalized = body.length - lastComma - 1 === 2 ? body.replace(",", ".") : body.replace(/,/g, "");
+  } else if (lastDot >= 0 && body.length - lastDot - 1 === 3) {
+    normalized = body.replace(/\./g, "");
+  }
+  const value = Number(normalized);
+  if (!Number.isFinite(value)) return undefined;
+  return Math.round((negative ? -value : value) * 100);
+}
+
 /** 用于输入框展示：不带货币符号 */
 export function moneyToInput(minor: number | undefined | null): string {
   if (minor == null || !Number.isFinite(minor)) return "";
@@ -201,9 +228,13 @@ export function sanitizeSettings(patch: Partial<Settings>, current: Settings): S
   next.proxyRules = String(next.proxyRules ?? "").trim();
   next.quietHours.start = clamp(Math.round(next.quietHours.start ?? 23), 0, 23);
   next.quietHours.end = clamp(Math.round(next.quietHours.end ?? 8), 0, 23);
-  if (next.language && next.country) {
-    // 语言与区域解耦，允许用户手动指定
-  }
+  // 区域与语言来自状态文件/导入备份，必须校验，否则 regionCurrency 会抛错、请求 URL 也会坏掉
+  if (typeof next.country !== "string" || !/^[a-z]{2}$/i.test(next.country)) next.country = current.country || "cn";
+  next.country = next.country.toLowerCase();
+  if (typeof next.language !== "string" || !/^[a-z]{2,12}$/i.test(next.language)) next.language = current.language || "schinese";
+  next.language = next.language.toLowerCase();
+  if (!Number.isFinite(next.minDiscount)) next.minDiscount = 0;
+  if (!Number.isFinite(next.notifyMinDiscount)) next.notifyMinDiscount = 25;
   return next;
 }
 

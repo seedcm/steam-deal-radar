@@ -1,4 +1,4 @@
-import { formatMoney, sanitizeSettings } from "./format";
+import { formatMoney, regionCurrency, sanitizeSettings } from "./format";
 import type {
   AppNotification,
   Deal,
@@ -55,6 +55,8 @@ export interface PersistedState {
   deals: Deal[];
   watchQuotes: Record<string, WatchQuote>;
   lowest: Record<string, number>;
+  /** 货币 -> (appId -> 史低)，切换区域时据此还原 lowest，避免跨币种比较 */
+  lowestByCurrency: Record<string, Record<string, number>>;
   history: Record<string, PricePoint[]>;
   lastRefreshAt: number | null;
   lastRefreshError: string | null;
@@ -70,6 +72,7 @@ export function createEmptyState(): PersistedState {
     deals: [],
     watchQuotes: {},
     lowest: {},
+    lowestByCurrency: {},
     history: {},
     lastRefreshAt: null,
     lastRefreshError: null,
@@ -94,23 +97,7 @@ export class RadarStore {
     if (!raw) return;
     try {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
-      const base = createEmptyState();
-      this.state = {
-        ...base,
-        ...parsed,
-        version: STATE_VERSION,
-        settings: sanitizeSettings({ ...base.settings, ...(parsed.settings ?? {}) }, base.settings),
-        watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
-        deals: Array.isArray(parsed.deals) ? parsed.deals : [],
-        watchQuotes: parsed.watchQuotes ?? {},
-        lowest: parsed.lowest ?? {},
-        history: parsed.history ?? {},
-        steamAccount: parsed.steamAccount && typeof parsed.steamAccount.steamId === "string" ? parsed.steamAccount : null,
-        steamMarks:
-          parsed.steamMarks && Array.isArray(parsed.steamMarks.wishlistIds)
-            ? { wishlistIds: parsed.steamMarks.wishlistIds, cartIds: parsed.steamMarks.cartIds ?? [], at: parsed.steamMarks.at ?? 0 }
-            : null,
-      };
+      this.state = normalizeState(parsed);
     } catch (error) {
       console.error("[radar] 状态文件损坏，已重置缓存", error);
       this.state = createEmptyState();
@@ -148,24 +135,35 @@ export class RadarStore {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      void this.flush();
+      void this.flush().catch((error) => console.error("[radar] 保存失败", error));
     }, delay);
   }
 
+  /** 落盘失败会 reject，调用方需要显式处理（避免“刷新成功但数据没写进去”） */
   async flush(): Promise<void> {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
     const payload = JSON.stringify(this.state);
-    this.saveChain = this.saveChain.then(() => this.adapter.write(payload)).catch((error) => {
-      console.error("[radar] 保存失败", error);
-    });
+    this.saveChain = this.saveChain
+      .catch(() => undefined)
+      .then(() => this.adapter.write(payload))
+      .catch((error) => {
+        console.error("[radar] 保存失败", error);
+        throw error;
+      });
     return this.saveChain;
   }
 
   updateSettings(patch: Partial<Settings>): Settings {
+    const previousCountry = this.state.settings.country;
     this.state.settings = sanitizeSettings(patch, this.state.settings);
+    if (this.state.settings.country !== previousCountry) {
+      // 史低始终按当前区域货币呈现：切区时换成对应币种的记录
+      const currency = regionCurrency(this.state.settings.country);
+      this.state.lowest = { ...(this.state.lowestByCurrency[currency] ?? {}) };
+    }
     this.scheduleSave();
     return this.state.settings;
   }
@@ -229,15 +227,22 @@ export class RadarStore {
     delete this.state.watchQuotes[String(appId)];
   }
 
-  recordPrice(appId: number, price: number, discount: number): void {
-    if (!Number.isFinite(price) || price <= 0) return;
+  recordPrice(appId: number, price: number, discount: number, currency = regionCurrency(this.state.settings.country)): void {
+    // 0 元是合法价格（限免/免费），只有缺失或负数才视为无效
+    if (!Number.isFinite(price) || price < 0) return;
     const key = String(appId);
-    const previousLow = this.state.lowest[key];
-    if (previousLow == null || price < previousLow) this.state.lowest[key] = price;
+    const code = (currency || regionCurrency(this.state.settings.country)).toUpperCase();
+    const bucket = (this.state.lowestByCurrency[code] ??= {});
+    if (bucket[key] == null || price < bucket[key]) bucket[key] = price;
+    if (code === regionCurrency(this.state.settings.country)) {
+      const previousLow = this.state.lowest[key];
+      if (previousLow == null || price < previousLow) this.state.lowest[key] = price;
+    }
     const history = this.state.history[key] ?? [];
     const last = history[history.length - 1];
-    if (!last || last.price !== price || this.now() - last.at > 6 * 3_600_000) {
-      history.push({ at: this.now(), price, discount });
+    const samePoint = Boolean(last) && last.price === price && (last.currency ?? code) === code;
+    if (!samePoint || this.now() - last.at > 6 * 3_600_000) {
+      history.push({ at: this.now(), price, discount, currency: code });
       if (history.length > 90) history.splice(0, history.length - 90);
       this.state.history[key] = history;
     }
@@ -252,6 +257,7 @@ export class RadarStore {
       watchQuotes: this.state.watchQuotes,
       settings: this.state.settings,
       lowest: this.state.lowest,
+      lowestByCurrency: this.state.lowestByCurrency,
       history: this.state.history,
       meta: {
         lastRefreshAt: this.state.lastRefreshAt,
@@ -277,22 +283,155 @@ export class RadarStore {
   }
 
   async importState(json: string): Promise<void> {
-    const parsed = JSON.parse(json) as Partial<PersistedState>;
-    if (!parsed || typeof parsed !== "object") throw new Error("文件格式不正确");
-    const base = createEmptyState();
-    this.state = {
-      ...base,
-      settings: sanitizeSettings({ ...base.settings, ...(parsed.settings ?? {}) }, base.settings),
-      watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
-      deals: Array.isArray(parsed.deals) ? parsed.deals : [],
-      watchQuotes: parsed.watchQuotes ?? {},
-      lowest: parsed.lowest ?? {},
-      history: parsed.history ?? {},
-      lastRefreshAt: parsed.lastRefreshAt ?? null,
-      lastRefreshError: null,
-    };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(json);
+    } catch {
+      throw new Error("不是有效的 JSON 文件");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("文件格式不正确");
+    const record = parsed as Partial<PersistedState>;
+    const knownKeys = ["watchlist", "deals", "settings", "history", "lowest", "watchQuotes"];
+    if (!knownKeys.some((key) => key in (record as Record<string, unknown>))) {
+      throw new Error("不是 Steam 折扣雷达的备份文件");
+    }
+    for (const key of ["watchlist", "deals"] as const) {
+      if (record[key] != null && !Array.isArray(record[key])) throw new Error(`备份内容不完整：${key} 格式错误`);
+    }
+    this.state = normalizeState(record);
+    this.state.lastRefreshError = null;
     await this.flush();
   }
+}
+
+const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isAppId = (value: unknown): value is number => isFiniteNumber(value) && value > 0 && Number.isInteger(value);
+
+/** 逐字段校验，避免“JSON 能解析但字段非法”把后续刷新/渲染搞崩 */
+function sanitizeWatchlist(input: unknown): WatchEntry[] {
+  if (!Array.isArray(input)) return [];
+  const out: WatchEntry[] = [];
+  const seen = new Set<number>();
+  for (const item of input) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as WatchEntry;
+    if (!isAppId(entry.appId) || typeof entry.name !== "string" || seen.has(entry.appId)) continue;
+    seen.add(entry.appId);
+    out.push({
+      ...entry,
+      name: entry.name.trim() || `App ${entry.appId}`,
+      notifyAny: Boolean(entry.notifyAny),
+      targetPrice: isFiniteNumber(entry.targetPrice) ? entry.targetPrice : entry.targetPrice === null ? null : undefined,
+      note: typeof entry.note === "string" ? entry.note : undefined,
+    });
+  }
+  return out;
+}
+
+function sanitizeDeals(input: unknown): Deal[] {
+  if (!Array.isArray(input)) return [];
+  const out: Deal[] = [];
+  const seen = new Set<number>();
+  for (const item of input) {
+    if (!item || typeof item !== "object") continue;
+    const deal = item as Deal;
+    if (!isAppId(deal.appId) || typeof deal.name !== "string" || seen.has(deal.appId)) continue;
+    const platforms = (deal.platforms ?? {}) as Deal["platforms"];
+    if (typeof platforms !== "object") continue;
+    seen.add(deal.appId);
+    out.push({
+      ...deal,
+      discountPercent: isFiniteNumber(deal.discountPercent) ? deal.discountPercent : 0,
+      finalPrice: isFiniteNumber(deal.finalPrice) ? deal.finalPrice : undefined,
+      originalPrice: isFiniteNumber(deal.originalPrice) ? deal.originalPrice : undefined,
+      reviewPercent: isFiniteNumber(deal.reviewPercent) ? deal.reviewPercent : undefined,
+      platforms: { windows: Boolean(platforms.windows), mac: Boolean(platforms.mac), linux: Boolean(platforms.linux) },
+      tagIds: Array.isArray(deal.tagIds) ? deal.tagIds.filter(isFiniteNumber) : undefined,
+    });
+  }
+  return out;
+}
+
+function sanitizeQuotes(input: unknown): Record<string, WatchQuote> {
+  const out: Record<string, WatchQuote> = {};
+  if (!input || typeof input !== "object") return out;
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (!value || typeof value !== "object") continue;
+    const quote = value as WatchQuote;
+    if (!isAppId(quote.appId) || !isFiniteNumber(quote.price)) continue;
+    out[key] = { ...quote, price: Math.max(0, quote.price), discount: isFiniteNumber(quote.discount) ? quote.discount : 0, at: isFiniteNumber(quote.at) ? quote.at : 0 };
+  }
+  return out;
+}
+
+function sanitizeLowest(input: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!input || typeof input !== "object") return out;
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (isFiniteNumber(value) && value >= 0) out[key] = value;
+  }
+  return out;
+}
+
+function sanitizeLowestByCurrency(input: unknown): Record<string, Record<string, number>> {
+  const out: Record<string, Record<string, number>> = {};
+  if (!input || typeof input !== "object") return out;
+  for (const [currency, bucket] of Object.entries(input as Record<string, unknown>)) {
+    if (!bucket || typeof bucket !== "object") continue;
+    const clean = sanitizeLowest(bucket);
+    if (Object.keys(clean).length) out[currency.toUpperCase()] = clean;
+  }
+  return out;
+}
+
+function sanitizeHistory(input: unknown): Record<string, PricePoint[]> {
+  const out: Record<string, PricePoint[]> = {};
+  if (!input || typeof input !== "object") return out;
+  for (const [key, points] of Object.entries(input as Record<string, unknown>)) {
+    if (!Array.isArray(points)) continue;
+    const clean = points
+      .filter((point): point is PricePoint => Boolean(point) && typeof point === "object" && isFiniteNumber((point as PricePoint).at) && isFiniteNumber((point as PricePoint).price))
+      .map((point) => ({
+        at: point.at,
+        price: point.price,
+        discount: isFiniteNumber(point.discount) ? point.discount : 0,
+        currency: typeof point.currency === "string" ? point.currency.toUpperCase() : undefined,
+      }))
+      .slice(-90);
+    if (clean.length) out[key] = clean;
+  }
+  return out;
+}
+
+function normalizeState(parsed: Partial<PersistedState>): PersistedState {
+  const base = createEmptyState();
+  const settings = sanitizeSettings({ ...base.settings, ...(parsed.settings ?? {}) }, base.settings);
+  const state: PersistedState = {
+    ...base,
+    version: STATE_VERSION,
+    settings,
+    steamAccount: parsed.steamAccount && typeof parsed.steamAccount.steamId === "string" ? parsed.steamAccount : null,
+    steamMarks:
+      parsed.steamMarks && Array.isArray(parsed.steamMarks.wishlistIds)
+        ? {
+            wishlistIds: parsed.steamMarks.wishlistIds.filter(isFiniteNumber),
+            cartIds: Array.isArray(parsed.steamMarks.cartIds) ? parsed.steamMarks.cartIds.filter(isFiniteNumber) : [],
+            at: isFiniteNumber(parsed.steamMarks.at) ? parsed.steamMarks.at : 0,
+          }
+        : null,
+    watchlist: sanitizeWatchlist(parsed.watchlist),
+    deals: sanitizeDeals(parsed.deals),
+    watchQuotes: sanitizeQuotes(parsed.watchQuotes),
+    lowest: sanitizeLowest(parsed.lowest),
+    lowestByCurrency: sanitizeLowestByCurrency(parsed.lowestByCurrency),
+    history: sanitizeHistory(parsed.history),
+    lastRefreshAt: isFiniteNumber(parsed.lastRefreshAt) ? parsed.lastRefreshAt : null,
+    lastRefreshError: typeof parsed.lastRefreshError === "string" ? parsed.lastRefreshError : null,
+  };
+  // 老版本没有 lowestByCurrency：把当前 lowest 归到当前区域货币，避免切区后跨币种比较
+  const currency = regionCurrency(settings.country);
+  if (!state.lowestByCurrency[currency]) state.lowestByCurrency[currency] = { ...state.lowest };
+  return state;
 }
 
 function stripUndefined<T extends object>(value: T): Partial<T> {

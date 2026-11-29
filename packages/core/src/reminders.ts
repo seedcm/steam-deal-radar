@@ -35,7 +35,8 @@ export function planNotifications(input: ReminderInput): AppNotification[] {
 
   for (const entry of watchlist) {
     const quote = quotes[String(entry.appId)];
-    if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) continue;
+    // 0 元是合法价格（限免/免费），只有缺失或负数才算没有报价
+    if (!quote || !Number.isFinite(quote.price) || quote.price < 0) continue;
 
     const samePrice = entry.lastNotified && entry.lastNotified.price === quote.price;
     if (samePrice && now - (entry.lastNotified?.at ?? 0) < NOTIFY_COOLDOWN_MS) continue;
@@ -52,7 +53,9 @@ export function planNotifications(input: ReminderInput): AppNotification[] {
     planned.push({ inWatch: entry, quote, kind });
   }
 
-  planned.sort((a, b) => b.quote.discount - a.quote.discount);
+  // 单轮上限按“用户明确设置的目标价 > 新史低 > 普通折扣”优先，同类里再按折扣力度
+  const rank = { target: 0, newlow: 1, sale: 2 } as const;
+  planned.sort((a, b) => rank[a.kind] - rank[b.kind] || b.quote.discount - a.quote.discount);
 
   return planned.slice(0, MAX_NOTIFICATIONS_PER_REFRESH).map(({ inWatch, quote, kind }) =>
     buildNotification(kind, inWatch, quote, {

@@ -1,4 +1,4 @@
-import { regionCurrency } from "./format";
+import { parseMoneyText, regionCurrency } from "./format";
 import type { Deal, GameReview, LibraryGame, Platforms, ReviewPage, SearchHit, Settings, WishlistItem } from "./types";
 
 const STORE = "https://store.steampowered.com";
@@ -22,10 +22,16 @@ const ENTITIES: Record<string, string> = {
   middot: "·",
 };
 
+/** 非法码点（越界/代理区）不能交给 String.fromCodePoint，否则整页解析会被 RangeError 打断 */
+function fromCodePoint(value: number): string {
+  if (!Number.isFinite(value) || value < 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return "\uFFFD";
+  return String.fromCodePoint(value);
+}
+
 export function decodeEntities(input: string): string {
   return input
-    .replace(/&#(\d+);/g, (_m, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, code: string) => String.fromCodePoint(parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (_m, code: string) => fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, code: string) => fromCodePoint(parseInt(code, 16)))
     .replace(/&([a-zA-Z#0-9]+);/g, (m, name: string) => ENTITIES[name] ?? m);
 }
 
@@ -72,10 +78,13 @@ export function parseSearchResults(html: string, currency = "CNY", includeAll = 
     const finalCents = Number(firstGroup(block, /data-price-final="(\d+)"/) ?? NaN);
     const originalText = firstGroup(block, /discount_original_price[^"]*">([^<]*)</);
     let finalText = firstGroup(block, /discount_final_price[^"]*">([^<]*)</);
-    let finalPrice = Number.isFinite(finalCents) ? finalCents : undefined;
-    let originalPrice = Number.isFinite(finalCents) && discountPercent > 0
-      ? Math.round(finalCents / (1 - discountPercent / 100))
-      : undefined;
+    const finalPriceRaw = Number.isFinite(finalCents) ? finalCents : undefined;
+    let finalPrice = finalPriceRaw;
+    // 优先用页面上的原价文本：整数折扣是四舍五入过的，反推会差几毛，100% 折扣还会除零
+    let originalPrice = parseMoneyText(originalText ? decodeEntities(originalText) : undefined);
+    if (originalPrice == null && finalPriceRaw != null && discountPercent > 0 && discountPercent < 100) {
+      originalPrice = Math.round(finalPriceRaw / (1 - discountPercent / 100));
+    }
 
     // 非打折行：从 .search_price 文本解析价格（如 ¥ 76.00 / Free To Play）
     if (discountPercent <= 0 && !finalText) {
@@ -86,9 +95,9 @@ export function parseSearchResults(html: string, currency = "CNY", includeAll = 
           finalText = text;
           finalPrice = 0;
         } else {
-          const match = text.match(/([\d][\d,. ]*)/);
-          if (match) {
-            finalPrice = Math.round(Number(match[1].replace(/[^\d.]/g, "")) * 100);
+          const cents = parseMoneyText(text);
+          if (cents != null) {
+            finalPrice = cents;
             finalText = text;
           }
         }
@@ -243,7 +252,8 @@ export function parseStoreSearch(payload: unknown): SearchHit[] {
         linux: Boolean(item.platforms?.linux),
       },
       storeUrl: `${STORE}/app/${appId}`,
-      reviewPercent: item.metascore ? Number(item.metascore) : undefined,
+      // metascore 是 Metacritic 评分，不是 Steam 好评率，不能混用
+      reviewPercent: undefined,
     });
   }
   return hits;
@@ -322,6 +332,13 @@ export function buildReviewsMoreUrl(appId: number, next: Record<string, string>)
   return `${COMMUNITY}/app/${appId}/homecontent/?${new URLSearchParams(next).toString()}`;
 }
 
+/** 评测时长："13,084.9 hrs on record" 的逗号是千分位，直接当小数点会解析成 NaN */
+function parsePlaytimeHours(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const value = Number(raw.replace(/,/g, ""));
+  return Number.isFinite(value) ? value : undefined;
+}
+
 function numberFrom(value: string | undefined): number {
   if (!value) return 0;
   const parsed = Number(value.replace(/[^\d]/g, ""));
@@ -394,7 +411,7 @@ export function parseReviewsHtml(html: string): ReviewPage {
       text: reviewTextFromHtml(rawText.replace(/<div class="date_posted">[\s\S]*?<\/div>/, "")),
       postedAt,
       postedText,
-      playtimeHours: hours ? Number(hours[1].replace(/,/g, ".")) : undefined,
+      playtimeHours: parsePlaytimeHours(hours?.[1]),
       helpful: numberFrom(helpful?.[1]),
       funny: numberFrom(funny?.[1]),
       comments: numberFrom(comments?.[1]),

@@ -118,3 +118,55 @@ describe("RadarStore", () => {
     expect(snapshot.settings.refreshMinutes).toBe(30);
   });
 });
+
+describe("币种与状态健壮性", () => {
+  it("切换区域后史低按币种切换，不跨币种比较", () => {
+    const store = new RadarStore(new MemoryAdapter(), () => NOW);
+    store.recordPrice(570, 10000, 0, "CNY");
+    expect(store.state.lowest["570"]).toBe(10000);
+
+    store.updateSettings({ country: "us" });
+    expect(store.state.lowest["570"]).toBeUndefined();
+
+    store.recordPrice(570, 9000, 0, "USD");
+    expect(store.state.lowest["570"]).toBe(9000);
+    expect(store.state.lowestByCurrency.CNY!["570"]).toBe(10000);
+    expect(store.state.lowestByCurrency.USD!["570"]).toBe(9000);
+
+    store.updateSettings({ country: "cn" });
+    expect(store.state.lowest["570"]).toBe(10000);
+  });
+
+  it("0 元价格也会被记录", () => {
+    const store = new RadarStore(new MemoryAdapter(), () => NOW);
+    store.recordPrice(1, 0, 100, "CNY");
+    expect(store.state.lowest["1"]).toBe(0);
+    expect(store.state.history["1"]![0]).toMatchObject({ price: 0, currency: "CNY" });
+  });
+
+  it("字段损坏的状态会被清洗而不是带病运行", async () => {
+    const adapter = new MemoryAdapter();
+    adapter.data = JSON.stringify({
+      settings: { country: 123, language: 5, notifyMinDiscount: "abc" },
+      watchlist: [null, { appId: "x", name: 1 }, { appId: 570, name: "Dota 2", notifyAny: 1 }],
+      deals: [{ appId: 1 }, { appId: 2, name: "OK", platforms: { windows: true } }],
+      history: { "2": [{ at: 1, price: 100, discount: 0 }, { at: "x", price: 1 }] },
+    });
+    const store = new RadarStore(adapter, () => NOW);
+    await store.load();
+    expect(store.settings.country).toBe("cn");
+    expect(store.settings.notifyMinDiscount).toBe(25);
+    expect(store.watchlist).toHaveLength(1);
+    expect(store.watchlist[0]!.appId).toBe(570);
+    expect(store.deals).toHaveLength(1);
+    expect(store.deals[0]!.platforms).toEqual({ windows: true, mac: false, linux: false });
+    expect(store.state.history["2"]).toHaveLength(1);
+  });
+
+  it("拒绝导入不是本应用备份的 JSON", async () => {
+    const store = new RadarStore(new MemoryAdapter(), () => NOW);
+    await expect(store.importState("not json")).rejects.toThrow(/JSON/);
+    await expect(store.importState('{"foo":1}')).rejects.toThrow(/备份文件/);
+    await expect(store.importState('{"watchlist":"nope"}')).rejects.toThrow(/格式错误/);
+  });
+});
