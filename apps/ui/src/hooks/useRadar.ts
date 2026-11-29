@@ -67,28 +67,14 @@ interface SnapshotCache {
 }
 
 function sameSettings(a: Snapshot["settings"] | undefined, b: Snapshot["settings"] | undefined): boolean {
-  if (!a || !b) return a === b;
-  return (
-    a.country === b.country &&
-    a.language === b.language &&
-    a.refreshMinutes === b.refreshMinutes &&
-    a.fetchPages === b.fetchPages &&
-    a.minDiscount === b.minDiscount &&
-    a.sort === b.sort &&
-    a.sortDirection === b.sortDirection &&
-    a.notifyEnabled === b.notifyEnabled &&
-    a.notifyMinDiscount === b.notifyMinDiscount &&
-    a.notifyNewLow === b.notifyNewLow &&
-    a.onlyPlatform === b.onlyPlatform &&
-    a.theme === b.theme &&
-    a.homeCurrency === b.homeCurrency &&
-    a.uiScale === b.uiScale &&
-    a.translationProvider === b.translationProvider &&
-    a.translationTarget === b.translationTarget &&
-    a.quietHours.enabled === b.quietHours.enabled &&
-    a.quietHours.start === b.quietHours.start &&
-    a.quietHours.end === b.quietHours.end
-  );
+  if (a === b) return true;
+  if (!a || !b) return false;
+  // 设置项不多（几百字节），直接整体比较，避免漏掉将来新增的字段
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
 }
 
 function reuseArray<T>(
