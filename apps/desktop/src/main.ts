@@ -1,13 +1,15 @@
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, net, protocol, screen, session, shell } from "electron";
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, net, powerMonitor, protocol, screen, session, shell } from "electron";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   RadarController,
   RadarService,
   RadarStore,
   buildOpenIdAuthUrl,
+  isAllowedExternalUrl,
   type AppNotification,
   type RadarEvent,
   type HttpRequestInit,
@@ -39,6 +41,12 @@ let controller: RadarController;
 let service: RadarService;
 let currentSettings: Settings;
 let updateStatus: UpdateStatus = { phase: "idle" };
+/** 启动流程的 Promise：second-instance 要等它完成后再唤起窗口 */
+let bootstrapped: Promise<void> = Promise.resolve();
+/** 是否已走过退出前的落盘流程，避免 before-quit 递归 */
+let shutdownFlushed = false;
+/** 系统通知必须被强引用持有，否则 GC 后 click 回调会失效 */
+const activeNotifications = new Set<Notification>();
 
 const userData = app.getPath("userData");
 const statePath = path.join(userData, "radar-state.json");
@@ -76,7 +84,11 @@ async function httpGet(url: string, init?: HttpRequestInit): Promise<string> {
     const useAnonymous = ANON_PREFIXES.some((prefix) => url.startsWith(prefix));
     const fetcher = (target: string, requestInit: RequestInit) => {
       if (!useAnonymous) return net.fetch(target, requestInit);
-      anonSession ??= session.fromPartition("radar-anon", { cache: false });
+      if (!anonSession) {
+        anonSession = session.fromPartition("radar-anon", { cache: false });
+        // 匿名会话创建时也要套用当前的代理 / 证书策略
+        void configureSession(anonSession, currentSettings);
+      }
       return anonSession.fetch(target, requestInit);
     };
     const response = await fetcher(url, {
@@ -110,10 +122,18 @@ function notify(notification: AppNotification): void {
     icon: assetPath("icon.png"),
     silent: false,
   });
+  // 放进模块级 Set 持有强引用，通知被 GC 后点击回调就失效了
+  activeNotifications.add(item);
+  const release = () => {
+    activeNotifications.delete(item);
+  };
   item.on("click", () => {
+    release();
     showWindow();
     emit({ type: "toast", message: `${notification.title} · ${notification.body}`, tone: "info" });
   });
+  item.on("close", release);
+  item.on("failed", release);
   item.show();
 }
 
@@ -194,7 +214,18 @@ function uiEntry(): string {
   return path.join(app.getAppPath(), "ui", "index.html");
 }
 
-function createWindow(): BrowserWindow {
+/** 只允许窗口停留在自己的界面入口：开发时是 uiUrl 前缀，打包后精确匹配 index.html */
+function isInternalNavigation(raw: string): boolean {
+  if (uiUrl) return raw.startsWith(uiUrl);
+  try {
+    // file URL 的百分号编码形式可能不同（Electron 的 loadFile 不转义空格/中文），还原成路径再比较
+    return path.resolve(fileURLToPath(new URL(raw))) === path.resolve(uiEntry());
+  } catch {
+    return false;
+  }
+}
+
+function createWindow(options: { showOnReady?: boolean } = {}): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -222,30 +253,33 @@ function createWindow(): BrowserWindow {
       win.webContents.toggleDevTools();
     }
   });
-  win.once("ready-to-show", () => win.show());
+  // 首次可显示时是否自动弹出由调用方决定：--hidden 启动时不显示
+  if (options.showOnReady !== false) win.once("ready-to-show", () => win.show());
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("https://")) void shell.openExternal(url);
+    const target = isAllowedExternalUrl(url);
+    if (target) void shell.openExternal(target);
     return { action: "deny" };
   });
 
   win.webContents.on("will-navigate", (event, url) => {
-    const target = uiUrl ?? "file://";
-    if (!url.startsWith(target)) {
-      event.preventDefault();
-      if (url.startsWith("https://")) void shell.openExternal(url);
-    }
+    // 只允许停留在精确的界面入口，其余一律拦下，外链再按白名单打开
+    if (isInternalNavigation(url)) return;
+    event.preventDefault();
+    const target = isAllowedExternalUrl(url);
+    if (target) void shell.openExternal(target);
   });
 
   win.on("close", (event) => {
-    if (!quitting && currentSettings?.closeToTray) {
+    // 只有托盘确实可用且用户开启“关闭到托盘”时才隐藏窗口
+    if (!quitting && tray && currentSettings?.closeToTray) {
       event.preventDefault();
       win.hide();
     }
   });
 
   win.on("closed", () => {
-    mainWindow = null;
+    if (mainWindow === win) mainWindow = null;
   });
 
   return win;
@@ -254,7 +288,7 @@ function createWindow(): BrowserWindow {
 function showWindow(): void {
   if (!mainWindow) {
     mainWindow = createWindow();
-  applyUiScale(currentSettings);
+    if (currentSettings) applyUiScale(currentSettings);
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -286,7 +320,7 @@ function buildTrayInner(): void {
       {
         label: "开机自动启动",
         type: "checkbox",
-        checked: Boolean(app.getLoginItemSettings().openAtLogin),
+        checked: autoLaunchEnabled(),
         click: (item) => {
           const next = item.checked;
           applyAutoLaunch(next);
@@ -317,6 +351,17 @@ function scheduleRefresh(): void {
   }, minutes * 60_000);
 }
 
+/** 休眠期间定时器可能失准：唤醒时超过刷新间隔就立刻补一次，并重排定时器 */
+function handlePowerResume(): void {
+  const last = service.store.state.lastRefreshAt;
+  const interval = Math.max(15, currentSettings?.refreshMinutes ?? 60) * 60_000;
+  if (!last || Date.now() - last >= interval) {
+    void refreshNow(false).finally(scheduleRefresh);
+    return;
+  }
+  scheduleRefresh();
+}
+
 async function refreshNow(manual: boolean): Promise<void> {
   emit({ type: "refreshing", value: true });
   try {
@@ -330,11 +375,65 @@ async function refreshNow(manual: boolean): Promise<void> {
   }
 }
 
-function applyAutoLaunch(enabled: boolean): void {
+/** Linux 用 XDG autostart 文件，其它平台用系统登录项 */
+function linuxAutostartPath(): string {
+  return path.join(app.getPath("home"), ".config", "autostart", "steam-deal-radar.desktop");
+}
+
+/** AppImage 启动时真正的可执行文件在 $APPIMAGE 里 */
+function launchExecPath(): string {
+  return process.env.APPIMAGE || process.execPath;
+}
+
+/** 查询当前是否已启用开机自启（各平台查询方式不同） */
+function autoLaunchEnabled(): boolean {
   try {
-    app.setLoginItemSettings({ openAtLogin: enabled, args: ["--hidden"] });
+    if (process.platform === "linux") return existsSync(linuxAutostartPath());
+    if (process.platform === "darwin") return app.getLoginItemSettings().wasOpenedAtLogin;
+    // Windows 的登录项按 path + args 匹配，查询参数必须和写入时一致
+    return app.getLoginItemSettings({ path: process.execPath, args: ["--hidden"] }).openAtLogin;
   } catch {
-    /* Linux 上部分桌面环境不支持，忽略 */
+    return false;
+  }
+}
+
+/** Linux 下写 / 删 ~/.config/autostart/steam-deal-radar.desktop */
+async function applyLinuxAutostart(enabled: boolean): Promise<void> {
+  const file = linuxAutostartPath();
+  try {
+    if (!enabled) {
+      await fs.rm(file, { force: true });
+      return;
+    }
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const content = [
+      "[Desktop Entry]",
+      "Type=Application",
+      "Name=Steam 折扣雷达",
+      `Exec="${launchExecPath()}" --hidden`,
+      "Terminal=false",
+      "X-GNOME-Autostart-enabled=true",
+      "",
+    ].join("\n");
+    await fs.writeFile(file, content, "utf8");
+  } catch (error) {
+    console.warn("[radar] 设置开机自启失败", error);
+  }
+}
+
+function applyAutoLaunch(enabled: boolean): void {
+  if (process.platform === "linux") {
+    void applyLinuxAutostart(enabled);
+    return;
+  }
+  try {
+    if (process.platform === "win32") {
+      app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath, args: ["--hidden"] });
+    } else {
+      app.setLoginItemSettings({ openAtLogin: enabled });
+    }
+  } catch {
+    /* macOS 上部分场景不支持，忽略 */
   }
 }
 
@@ -349,9 +448,10 @@ function applySettings(next: Settings): void {
   currentSettings = next;
   if (changedInterval) scheduleRefresh();
   if (changedLaunch) applyAutoLaunch(next.autoLaunch);
-  if (changedProxy) void applyProxy(next);
-  if (changedScale) applyUiScale(next);
   if (changedCert) insecureCertAllowed = Boolean(next.allowInsecureCert);
+  // 代理或证书策略变化时，默认会话与匿名会话都要重新配置
+  if (changedProxy || changedCert) void applyProxy(next);
+  if (changedScale) applyUiScale(next);
 }
 
 /* ---------- 高分屏与字体缩放 ---------- */
@@ -391,21 +491,23 @@ function isSteamHost(hostname: string): boolean {
   );
 }
 
-/** 安装一次；是否放行由 insecureCertAllowed 动态决定 */
-function installCertPolicy(): void {
-  session.defaultSession.setCertificateVerifyProc((request, callback) => {
+/** 给一个会话同时应用证书策略与代理，默认会话与匿名会话共用这套配置 */
+async function configureSession(ses: Electron.Session, settings: Settings): Promise<void> {
+  // 是否放行由 insecureCertAllowed 动态决定，改设置时重装一次即可
+  ses.setCertificateVerifyProc((request, callback) => {
     if (insecureCertAllowed && isSteamHost(request.hostname)) {
       callback(0);
       return;
     }
     callback(-3);
   });
+  if (!settings) return;
+  await applyProxyTo(ses, settings);
 }
 
-/** 让主进程的 HTTP 请求按设置使用系统代理 / 直连 / 手动代理 */
-async function applyProxy(settings: Settings): Promise<void> {
+/** 让单个会话的请求按设置使用系统代理 / 直连 / 手动代理 */
+async function applyProxyTo(ses: Electron.Session, settings: Settings): Promise<void> {
   try {
-    const ses = session.defaultSession;
     if (settings.proxyMode === "direct") {
       await ses.setProxy({ mode: "direct" });
     } else if (settings.proxyMode === "manual" && settings.proxyRules.trim()) {
@@ -417,6 +519,12 @@ async function applyProxy(settings: Settings): Promise<void> {
   } catch (error) {
     console.warn("[radar] 设置代理失败", error);
   }
+}
+
+/** 默认会话 + 匿名会话（若已创建）一起应用代理 / 证书策略 */
+async function applyProxy(settings: Settings): Promise<void> {
+  await configureSession(session.defaultSession, settings);
+  if (anonSession) await configureSession(anonSession, settings);
 }
 
 /* ---------- 自动更新 ---------- */
@@ -767,7 +875,7 @@ async function bootstrap(): Promise<void> {
   await service.init();
   currentSettings = service.store.settings;
   insecureCertAllowed = Boolean(currentSettings.allowInsecureCert);
-  installCertPolicy();
+  // 默认会话与（可能稍后创建的）匿名会话都应用代理 / 证书策略
   await applyProxy(currentSettings);
   await setupUpdater();
 
@@ -780,6 +888,17 @@ async function bootstrap(): Promise<void> {
       copyText: async (text) => {
         await clipboard.writeText(text);
       },
+      saveFile: async (data, suggestedName) => {
+        const options = {
+          defaultPath: suggestedName,
+          filters: [{ name: "JSON", extensions: ["json"] }],
+        };
+        const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+        const result = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
+        if (result.canceled || !result.filePath) return null;
+        await fs.writeFile(result.filePath, data, "utf8");
+        return result.filePath;
+      },
       steamLogin: () => steamOpenIdLogin(),
       notify,
       checkUpdate: async () => checkForUpdates(true),
@@ -788,12 +907,24 @@ async function bootstrap(): Promise<void> {
         if (process.platform === "linux" && !process.env.APPIMAGE) {
           throw new Error("当前安装方式不支持应用内更新，请从 Releases 下载新版本");
         }
+        const updater = autoUpdater;
         if (updateStatus.phase !== "ready") {
           setUpdate({ phase: "downloading", percent: 0 });
-          await autoUpdater.downloadUpdate();
+          await updater.downloadUpdate();
         }
-        quitting = true;
-        autoUpdater.quitAndInstall(false, true);
+        // 不能提前把 quitting 置位：安装失败时应用还在跑，关闭行为会变
+        const restore = () => {
+          quitting = false;
+          setUpdate({ phase: "error", message: "安装更新失败，请手动下载新版本" });
+        };
+        updater.once("error", restore);
+        try {
+          updater.quitAndInstall(false, true);
+        } catch (error) {
+          updater.removeListener("error", restore);
+          restore();
+          throw error;
+        }
       },
       quit: () => {
         quitting = true;
@@ -823,14 +954,15 @@ async function bootstrap(): Promise<void> {
 
   protocol.handle("radarimg", handleImageRequest);
 
-  mainWindow = createWindow();
+  // macOS 的登录项不会带 --hidden 参数，用 wasOpenedAtLogin 判断是否为开机启动
+  const launchedAtLogin = process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
+  const hidden = process.argv.includes("--hidden") || launchedAtLogin;
+  mainWindow = createWindow({ showOnReady: !hidden });
   applyUiScale(currentSettings);
   buildTray();
   scheduleRefresh();
   applyAutoLaunch(currentSettings.autoLaunch);
-
-  const hidden = process.argv.includes("--hidden");
-  if (!hidden) showWindow();
+  powerMonitor.on("resume", handlePowerResume);
 
   // 启动后按需刷新：超过刷新间隔才抓取，避免每次启动都打 Steam
   const last = service.store.state.lastRefreshAt;
@@ -840,26 +972,54 @@ async function bootstrap(): Promise<void> {
   if (process.env.RADAR_SHOT) void devCaptureSequence();
 }
 
+/** 退出前把待写数据落盘，再强制结束进程（app.exit 不再触发 before-quit，避免递归） */
+async function flushAndExit(): Promise<void> {
+  try {
+    if (service) await service.store.flush();
+  } catch (error) {
+    console.error("[radar] 退出前保存失败", error);
+  } finally {
+    app.exit(0);
+  }
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on("second-instance", () => showWindow());
-  app.whenReady().then(bootstrap).catch((error) => {
+  bootstrapped = app.whenReady().then(bootstrap);
+  bootstrapped.catch((error) => {
     console.error("[radar] 启动失败", error);
     dialog.showErrorBox("启动失败", String(error));
     app.quit();
   });
 
-  app.on("window-all-closed", () => {
-    // 常驻托盘以保持定时提醒；用户从托盘菜单退出
+  app.on("second-instance", () => {
+    // 启动尚未完成时先等 bootstrap，避免和它抢着创建窗口
+    void bootstrapped.then(showWindow).catch((error) => console.warn("[radar] 等待启动完成失败", error));
   });
 
-  app.on("activate", () => showWindow());
+  app.on("window-all-closed", () => {
+    // 托盘不可用或用户关了“最小化到托盘”时，窗口全关就退出
+    if (!tray || !currentSettings?.closeToTray) app.quit();
+  });
 
-  app.on("before-quit", () => {
+  app.on("activate", () => {
+    // 与 second-instance 一样等启动完成，避免抢在 bootstrap 前面建窗口
+    void bootstrapped.then(showWindow).catch((error) => console.warn("[radar] 等待启动完成失败", error));
+  });
+
+  app.on("before-quit", (event) => {
     quitting = true;
-    if (refreshTimer) clearTimeout(refreshTimer);
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+    // 只拦一次；落盘期间再收到退出请求也继续拦着，避免数据没写完就退出
+    event.preventDefault();
+    if (shutdownFlushed) return;
+    shutdownFlushed = true;
+    void flushAndExit();
   });
 }
 
