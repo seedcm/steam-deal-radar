@@ -556,7 +556,8 @@ async function setupUpdater(): Promise<void> {
   }
 
   autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true;
+  // macOS 的 Squirrel.Mac 需要有效签名；未签名构建安装必失败，所以不在退出时自动安装
+  autoUpdater.autoInstallOnAppQuit = process.platform !== "darwin";
   autoUpdater.on("checking-for-update", () => setUpdate({ phase: "checking" }));
   autoUpdater.on("update-available", (info) => setUpdate({ phase: "available", version: info.version }));
   autoUpdater.on("update-not-available", () => setUpdate({ phase: "none" }));
@@ -581,6 +582,10 @@ async function checkForUpdates(manual: boolean): Promise<UpdateStatus> {
       phase: "unsupported",
       message: "当前是解包/系统包安装，应用内无法自动替换，请从 Releases 下载新版本或用安装脚本更新",
     };
+  }
+  if (process.platform === "darwin") {
+    // 见 electron-builder.yml：mac 目标是未签名 zip，应用内安装会失败，直接引导去 Releases
+    return { phase: "unsupported", message: "macOS 构建未签名，无法应用内更新，请从 Releases 下载新版本" };
   }
   if (!autoUpdater || !updaterConfigured) {
     return { phase: "unsupported", message: "当前安装方式暂不支持应用内更新，请手动下载新版本" };
@@ -933,7 +938,7 @@ async function bootstrap(): Promise<void> {
       emit,
       capabilities: {
         notifications: Notification.isSupported(),
-        autoUpdate: app.isPackaged && updaterConfigured,
+        autoUpdate: app.isPackaged && updaterConfigured && process.platform !== "darwin",
         tray: true,
         background: true,
         importExport: true,

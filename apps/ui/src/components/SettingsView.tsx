@@ -498,9 +498,11 @@ export function SettingsView({
             <Field title="开机自动启动" desc="登录系统后在后台启动">
               <Switch on={settings.autoLaunch} onClick={() => onChange({ autoLaunch: !settings.autoLaunch })} label="开机自启" />
             </Field>
-            <Field title="自动更新客户端" desc="启动时检查新版本；也可以在「关于」里手动检查并安装">
-              <Switch on={settings.autoUpdateApp} onClick={() => onChange({ autoUpdateApp: !settings.autoUpdateApp })} label="自动更新" />
-            </Field>
+            {appInfo?.capabilities.autoUpdate !== false && (
+              <Field title="自动更新客户端" desc="启动时检查新版本；也可以在「关于」里手动检查并安装">
+                <Switch on={settings.autoUpdateApp} onClick={() => onChange({ autoUpdateApp: !settings.autoUpdateApp })} label="自动更新" />
+              </Field>
+            )}
           </>
         )}
       </section>
