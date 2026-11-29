@@ -56,6 +56,9 @@ function hitToDeal(hit: SearchHit): Deal {
   };
 }
 
+/** 未开启「只看关注」时用它，避免 watchIds 每次变化都把整个列表重算一遍 */
+const EMPTY_WATCH_IDS: ReadonlySet<number> = new Set();
+
 export default function App() {
   const radar = useRadar();
   const { snapshot, booting, refreshing } = radar;
@@ -185,6 +188,7 @@ export default function App() {
   }, [selectedDeal, selectedId]);
 
   const categorySet = category > 0 ? category : 0;
+  const filterWatchIds = watchOnly ? watchIds : EMPTY_WATCH_IDS;
   const filtered = useMemo(
     () =>
       pickDeals(
@@ -194,20 +198,20 @@ export default function App() {
           minDiscount: settings?.minDiscount ?? 0,
           platform: settings?.onlyPlatform ?? "all",
           watchOnly,
-          watchIds,
+          watchIds: filterWatchIds,
         },
         settings?.sort ?? "discount",
         settings?.sortDirection ?? "desc",
       ),
     [
       deals,
+      filterWatchIds,
       query,
       settings?.minDiscount,
       settings?.onlyPlatform,
       settings?.sort,
       settings?.sortDirection,
       watchOnly,
-      watchIds,
     ],
   );
 

@@ -9,18 +9,167 @@ export interface ToastItem {
   tone: "info" | "error" | "success";
 }
 
+type WatchEntry = Snapshot["watchlist"][number];
+
+/**
+ * 主进程每次事件都会把整份快照经 IPC 复制过来，对象身份全变；
+ * 如果直接塞进 state，memo 的卡片会因为 deal 引用变化而全部重渲染。
+ * 这里按 appId 复用上一次的对象，内容没变时连数组引用也保持不变。
+ */
+function sameDeal(a: Deal, b: Deal): boolean {
+  return (
+    a.appId === b.appId &&
+    a.name === b.name &&
+    a.image === b.image &&
+    a.discountPercent === b.discountPercent &&
+    a.finalPrice === b.finalPrice &&
+    a.originalPrice === b.originalPrice &&
+    a.finalPriceText === b.finalPriceText &&
+    a.originalPriceText === b.originalPriceText &&
+    a.currency === b.currency &&
+    a.discountEndsAt === b.discountEndsAt &&
+    a.reviewPercent === b.reviewPercent &&
+    a.reviewSummary === b.reviewSummary &&
+    a.releaseDate === b.releaseDate &&
+    a.description === b.description &&
+    a.storeUrl === b.storeUrl &&
+    a.platforms?.windows === b.platforms?.windows &&
+    a.platforms?.mac === b.platforms?.mac &&
+    a.platforms?.linux === b.platforms?.linux &&
+    (a.tagIds?.join(",") ?? "") === (b.tagIds?.join(",") ?? "") &&
+    (a.tags?.join("\u0000") ?? "") === (b.tags?.join("\u0000") ?? "") &&
+    (a.developers?.join("\u0000") ?? "") === (b.developers?.join("\u0000") ?? "")
+  );
+}
+
+function sameWatch(a: WatchEntry, b: WatchEntry): boolean {
+  return (
+    a.appId === b.appId &&
+    a.name === b.name &&
+    a.image === b.image &&
+    a.addedAt === b.addedAt &&
+    a.targetPrice === b.targetPrice &&
+    a.note === b.note &&
+    a.notifyAny === b.notifyAny &&
+    a.lastNotified?.at === b.lastNotified?.at &&
+    a.lastNotified?.price === b.lastNotified?.price &&
+    a.lastSeen?.at === b.lastSeen?.at &&
+    a.lastSeen?.price === b.lastSeen?.price
+  );
+}
+
+interface SnapshotCache {
+  deals: Map<number, Deal>;
+  watchlist: Map<number, WatchEntry>;
+  dealsArray: Deal[];
+  watchlistArray: WatchEntry[];
+  previous: Snapshot | null;
+}
+
+function sameSettings(a: Snapshot["settings"] | undefined, b: Snapshot["settings"] | undefined): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.country === b.country &&
+    a.language === b.language &&
+    a.refreshMinutes === b.refreshMinutes &&
+    a.fetchPages === b.fetchPages &&
+    a.minDiscount === b.minDiscount &&
+    a.sort === b.sort &&
+    a.sortDirection === b.sortDirection &&
+    a.notifyEnabled === b.notifyEnabled &&
+    a.notifyMinDiscount === b.notifyMinDiscount &&
+    a.notifyNewLow === b.notifyNewLow &&
+    a.onlyPlatform === b.onlyPlatform &&
+    a.theme === b.theme &&
+    a.homeCurrency === b.homeCurrency &&
+    a.uiScale === b.uiScale &&
+    a.translationProvider === b.translationProvider &&
+    a.translationTarget === b.translationTarget &&
+    a.quietHours.enabled === b.quietHours.enabled &&
+    a.quietHours.start === b.quietHours.start &&
+    a.quietHours.end === b.quietHours.end
+  );
+}
+
+function reuseArray<T>(
+  next: readonly T[],
+  previous: readonly T[],
+  keyOf: (item: T) => number,
+  cache: Map<number, T>,
+  same: (a: T, b: T) => boolean,
+): T[] {
+  const out = next.map((item) => {
+    const key = keyOf(item);
+    const old = cache.get(key);
+    const kept = old && same(old, item) ? old : item;
+    cache.set(key, kept);
+    return kept;
+  });
+  const unchanged = out.length === previous.length && out.every((item, index) => item === previous[index]);
+  return unchanged ? (previous as T[]) : out;
+}
+
+function stabilizeSnapshot(next: Snapshot, cache: SnapshotCache): Snapshot {
+  const deals = reuseArray(next.deals, cache.dealsArray, (deal) => deal.appId, cache.deals, sameDeal);
+  cache.dealsArray = deals;
+  const alive = new Set(next.deals.map((deal) => deal.appId));
+  for (const key of cache.deals.keys()) if (!alive.has(key)) cache.deals.delete(key);
+
+  const watchlist = reuseArray(next.watchlist, cache.watchlistArray, (entry) => entry.appId, cache.watchlist, sameWatch);
+  cache.watchlistArray = watchlist;
+  const watched = new Set(next.watchlist.map((entry) => entry.appId));
+  for (const key of cache.watchlist.keys()) if (!watched.has(key)) cache.watchlist.delete(key);
+
+  const previous = cache.previous;
+  // 历史/史低/报价只在刷新后变化：其余事件（关注、设置）直接沿用旧对象，
+  // 免得依赖它们的 useMemo（史低标记、走势）每次都重算。
+  const dataUnchanged =
+    Boolean(previous) &&
+    previous!.meta.lastRefreshAt === next.meta.lastRefreshAt &&
+    Object.keys(previous!.history).length === Object.keys(next.history).length;
+
+  const stable: Snapshot = {
+    ...next,
+    deals,
+    watchlist,
+    settings: previous && sameSettings(previous.settings, next.settings) ? previous.settings : next.settings,
+    history: dataUnchanged ? previous!.history : next.history,
+    lowest: dataUnchanged ? previous!.lowest : next.lowest,
+    lowestByCurrency: dataUnchanged ? previous!.lowestByCurrency : next.lowestByCurrency,
+    watchQuotes: dataUnchanged ? previous!.watchQuotes : next.watchQuotes,
+  };
+  cache.previous = stable;
+  return stable;
+}
+
 export type ToastFn = (message: string, tone?: ToastItem["tone"]) => void;
 
 const TOAST_TTL = 4200;
 
 export function useRadar() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const snapshotCache = useRef<SnapshotCache>({
+    deals: new Map(),
+    watchlist: new Map(),
+    dealsArray: [],
+    watchlistArray: [],
+    previous: null,
+  });
+  const applySnapshot = useCallback((next: Snapshot | null) => {
+    if (!next) {
+      setSnapshot(null);
+      return;
+    }
+    setSnapshot(stabilizeSnapshot(next, snapshotCache.current));
+  }, []);
   const [booting, setBooting] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [update, setUpdate] = useState<UpdateStatus>({ phase: "idle" });
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const refreshRef = useRef<() => Promise<void>>(async () => {});
+  /** 最近一次 snapshot 事件的序号：宿主改完状态会自己推快照 */
+  const snapshotSeq = useRef(0);
 
   const toast = useCallback<ToastFn>((message, tone = "info") => {
     const id = Date.now() + Math.random();
@@ -30,9 +179,9 @@ export function useRadar() {
 
   const sync = useCallback(async () => {
     const next = await api.snapshot();
-    setSnapshot(next);
+    applySnapshot(next);
     return next;
-  }, []);
+  }, [applySnapshot]);
 
   const refresh = useCallback(
     async (manual = false) => {
@@ -40,7 +189,7 @@ export function useRadar() {
       try {
         const result = await api.refresh();
         const next = await api.snapshot();
-        setSnapshot(next);
+        applySnapshot(next);
         if (!result.ok) {
           toast(result.error ?? "更新失败，先看看上次的数据吧", "error");
         } else if (manual) {
@@ -53,7 +202,7 @@ export function useRadar() {
         setRefreshing(false);
       }
     },
-    [toast],
+    [applySnapshot, toast],
   );
 
   refreshRef.current = () => refresh(false);
@@ -69,7 +218,7 @@ export function useRadar() {
       .snapshot()
       .then((next) => {
         if (!alive) return;
-        setSnapshot(next);
+        applySnapshot(next);
         setBooting(false);
         const stale =
           !next.meta.lastRefreshAt || Date.now() - next.meta.lastRefreshAt > next.settings.refreshMinutes * 60_000;
@@ -82,7 +231,10 @@ export function useRadar() {
       });
 
     const off = onEvent((event) => {
-      if (event.type === "snapshot") setSnapshot(event.snapshot);
+      if (event.type === "snapshot") {
+        snapshotSeq.current += 1;
+        applySnapshot(event.snapshot);
+      }
       if (event.type === "refreshing") setRefreshing(event.value);
       if (event.type === "update") setUpdate(event.status);
       if (event.type === "toast") toast(event.message, event.tone);
@@ -93,49 +245,57 @@ export function useRadar() {
       alive = false;
       off();
     };
-  }, [toast]);
+  }, [applySnapshot, toast]);
+
+  /** 变更类操作：宿主已经推了 snapshot 事件时就别再拉一次整份快照 */
+  const mutate = useCallback(
+    async <T>(action: () => Promise<T>): Promise<T> => {
+      const before = snapshotSeq.current;
+      const result = await action();
+      if (snapshotSeq.current === before) await sync();
+      return result;
+    },
+    [sync],
+  );
 
   const toggleWatch = useCallback(
     async (deal: Pick<Deal, "appId" | "name" | "image">) => {
       const watched = snapshot?.watchlist.some((item) => item.appId === deal.appId);
       try {
         if (watched) {
-          await api.unwatch(deal.appId);
+          await mutate(() => api.unwatch(deal.appId));
           toast("已取消关注");
         } else {
-          await api.watch({ appId: deal.appId, name: deal.name, image: deal.image });
+          await mutate(() => api.watch({ appId: deal.appId, name: deal.name, image: deal.image }));
           toast("已加入关注，打折时会提醒你", "success");
         }
-        await sync();
       } catch (error) {
         toast(error instanceof Error ? error.message : "操作失败", "error");
       }
     },
-    [snapshot?.watchlist, sync, toast],
+    [mutate, snapshot?.watchlist, toast],
   );
 
   const updateWatch = useCallback(
     async (appId: number, patch: Record<string, unknown>) => {
       try {
-        await api.updateWatch(appId, patch as never);
-        await sync();
+        await mutate(() => api.updateWatch(appId, patch as never));
       } catch (error) {
         toast(error instanceof Error ? error.message : "保存失败", "error");
       }
     },
-    [sync, toast],
+    [mutate, toast],
   );
 
   const updateSettings = useCallback(
     async (patch: Parameters<typeof api.updateSettings>[0]) => {
       try {
-        await api.updateSettings(patch);
-        await sync();
+        await mutate(() => api.updateSettings(patch));
       } catch (error) {
         toast(error instanceof Error ? error.message : "保存设置失败", "error");
       }
     },
-    [sync, toast],
+    [mutate, toast],
   );
 
   const checkUpdate = useCallback(async () => {
