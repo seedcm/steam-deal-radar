@@ -31,13 +31,15 @@ Steam 的折扣页需要一直开着浏览器、刷新、翻页，而且没有�
 
 - Windows：`SteamDealRadar-<版本>-x64-setup.exe`
 - Linux：`steam-deal-radar-<版本>-x86_64.AppImage`
+- macOS：`SteamDealRadar-<版本>-<x64|arm64>-mac.zip`（未签名，首次打开需右键 → 打开）
 
 ## 平台支持
 
 | 平台 | 形态 | 状态 |
 | --- | --- | --- |
-| Windows 10/11 | NSIS 安装包 `SteamDealRadar-1.7.3-x64-setup.exe`（+ 免安装目录） | ✅ 已交叉构建 |
+| Windows 10/11 | NSIS 安装包 `SteamDealRadar-1.7.3-x64-setup.exe`（+ 免安装目录） | ✅ 已在 GitHub Actions 构建 |
 | Linux x64 | AppImage `steam-deal-radar-1.7.3-x86_64.AppImage`（deb 可选） | ✅ 已在本机构建并运行验证 |
+| macOS 11+ | 未签名 zip `SteamDealRadar-1.7.3-<arch>-mac.zip`（x64 / arm64） | ✅ 已在 GitHub Actions 构建，未签名 |
 | HarmonyOS NEXT (API 12+) | ArkTS 工程，DevEco Studio 构建 HAP | ✅ 工程已提供，需本机用 DevEco 签名构建 |
 | 浏览器 | `npm run dev:ui` 预览（仅开发用） | ✅ |
 
