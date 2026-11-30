@@ -10,6 +10,11 @@ import {
   type UpdateStatus,
 } from "@radar/core";
 
+declare const __APP_VERSION__: string;
+
+/** 版本号在构建时由 vite define 注入，避免各宿主里各写一份常量、升版本时漏改 */
+const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0";
+
 declare global {
   interface Window {
     radar?: RadarBridge;
@@ -45,7 +50,7 @@ class Emitter {
 /** 鸿蒙：把 javaScriptProxy 的回调式接口包装成 Promise */
 class HarmonyBridge implements RadarBridge {
   readonly platform = "harmony" as const;
-  readonly version = "1.2.0";
+  readonly version = APP_VERSION;
   private emitter = new Emitter();
   private pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   private seq = 0;
@@ -126,7 +131,7 @@ function parseError(payloadJson: string): string {
  */
 class WebBridge implements RadarBridge {
   readonly platform = "web" as const;
-  readonly version = "1.2.0-web";
+  readonly version = `${APP_VERSION}-web`;
   private emitter = new Emitter();
   private controller: RadarController;
   private ready: Promise<void>;
@@ -240,6 +245,7 @@ const METHOD_LABELS: Partial<Record<RadarMethod, string>> = {
   steamMarks: "读取 Steam 收藏与购物车标记",
   steamLibrary: "读取 Steam 游戏库",
   steamWishlist: "读取 Steam 愿望单",
+  addToCart: "加入 Steam 购物车",
   installUpdate: "应用内更新",
 };
 

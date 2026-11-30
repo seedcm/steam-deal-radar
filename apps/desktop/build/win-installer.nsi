@@ -15,7 +15,7 @@ Unicode true
   !define OUT_FILE "..\..\release\SteamDealRadar-Setup.exe"
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "1.2.0"
+  !define APP_VERSION "1.8.0"
 !endif
 !ifndef APP_ICON
   !define APP_ICON "${__FILEDIR__}/icon.ico"

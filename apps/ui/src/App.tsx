@@ -454,7 +454,7 @@ export default function App() {
             ? snapshot?.steamAccount
               ? `${snapshot.steamAccount.personaName} · 游戏库与愿望单`
               : "登录 Steam 查看游戏库与愿望单"
-            : `v${radar.appInfo?.version ?? "1.2.0"} · ${REGIONS.find((item) => item.code === settings?.country)?.label ?? "中国"}`;
+            : `v${radar.appInfo?.version ?? "1.8.0"} · ${REGIONS.find((item) => item.code === settings?.country)?.label ?? "中国"}`;
 
   const diagnostics = useMemo(() => {
     const info = radar.appInfo;
@@ -522,7 +522,7 @@ export default function App() {
           STEAM DEAL RADAR
         </div>
         <div className="rail__foot" title="当前版本">
-          v{radar.appInfo?.version ?? "1.7.2"}
+          v{radar.appInfo?.version ?? "1.8.0"}
         </div>
       </nav>
 

@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { cp, mkdir, rm, stat } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 const here = import.meta.dirname;
@@ -7,6 +7,7 @@ const desktopRoot = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopRoot, "..", "..");
 const uiDist = path.join(repoRoot, "apps", "ui", "dist");
 const outDir = path.join(desktopRoot, "dist");
+const pkg = JSON.parse(await readFile(path.join(desktopRoot, "package.json"), "utf8"));
 
 await rm(outDir, { recursive: true, force: true });
 await mkdir(outDir, { recursive: true });
@@ -20,7 +21,8 @@ const shared = {
   minify: false,
   logLevel: "info",
   external: ["electron"],
-  define: { "process.env.NODE_ENV": '"production"' },
+  // 版本号构建时注入，preload 里的 window.radar.version 不再手写常量
+  define: { "process.env.NODE_ENV": '"production"', __APP_VERSION__: JSON.stringify(pkg.version) },
   legalComments: "none",
 };
 

@@ -289,6 +289,11 @@ export class NativeBridge {
         this.resolve(callbackId, true, '');
         return;
       }
+      case 'addToCart': {
+        // 加购依赖网页登录态（商店 Cookie），鸿蒙端目前没有登录，UI 也不会显示按钮；
+        // 这里给出可读提示，避免落到「未知方法」。
+        throw new Error('鸿蒙端暂不支持购物车，请使用桌面端登录 Steam 后加购');
+      }
       case 'testNotification': {
         await engine.testNotification();
         this.resolve(callbackId, true, '');

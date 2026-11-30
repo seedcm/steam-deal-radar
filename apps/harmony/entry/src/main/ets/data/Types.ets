@@ -7,7 +7,7 @@
  */
 
 /** 与 AppScope/app.json5 中的 versionName 保持一致 */
-export const APP_VERSION: string = '1.2.0';
+export const APP_VERSION: string = '1.8.0';
 /** 与 AppScope/app.json5 中的 bundleName 保持一致 */
 export const BUNDLE_NAME: string = 'com.steamdealradar.app';
 /** 与 packages/core/src/store.ts 的 STATE_VERSION 保持一致 */

@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+// 由 scripts/build-main.mjs 通过 esbuild define 注入，跟 package.json 版本一致
+declare const __APP_VERSION__: string;
+
 type Listener = (event: unknown) => void;
 const listeners = new Set<Listener>();
 
@@ -15,7 +18,7 @@ ipcRenderer.on("radar:event", (_event, payload: unknown) => {
 
 contextBridge.exposeInMainWorld("radar", {
   platform: "electron",
-  version: "1.2.0",
+  version: __APP_VERSION__,
   async invoke(method: string, payload?: unknown): Promise<unknown> {
     const response = (await ipcRenderer.invoke("radar:invoke", method, payload ?? null)) as
       | { ok: true; result: unknown }
