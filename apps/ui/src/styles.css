@@ -666,6 +666,19 @@ a {
   background: rgba(20, 28, 10, 0.75);
 }
 
+/* 登录后卡片右上角的加购按钮，排在星标下面一行 */
+.card-cart {
+  top: 44px;
+}
+
+.star:disabled {
+  cursor: default;
+}
+
+.star:disabled:hover {
+  transform: none;
+}
+
 .card__body {
   display: flex;
   flex-direction: column;
@@ -1099,6 +1112,31 @@ a {
 
 .deal-box__grow {
   flex: 1;
+}
+
+.account-cart {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 14px 0 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.account-cart__count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.account-cart__actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .drawer__actions {

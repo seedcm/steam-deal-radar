@@ -583,6 +583,80 @@ export function parseCartLineItems(body: string): number[] {
   }
 }
 
+/**
+ * 登录态下的账号概览（购物车、愿望单都在这里）。
+ * 新版的 /cart/ 页面是 React 渲染，HTML 里不再有 g_rgCart，这个接口才是可靠来源。
+ */
+export function buildUserDataUrl(cacheBust?: number): string {
+  // 该接口带 max-age=3600，加购后必须绕开缓存才读得到新购物车
+  return cacheBust === undefined ? `${STORE}/dynamicstore/userdata/` : `${STORE}/dynamicstore/userdata/?_=${cacheBust}`;
+}
+
+/** 解析 dynamicstore/userdata 里的购物车与愿望单 appid；未登录时返回 null */
+export function parseUserData(body: string): { cartIds: number[]; wishlistIds: number[] } | null {
+  try {
+    const data = JSON.parse(body) as { rgAppsInCart?: unknown; rgWishlist?: unknown };
+    if (!data || typeof data !== "object") return null;
+    if (!Array.isArray(data.rgAppsInCart) && !Array.isArray(data.rgWishlist)) return null;
+    const toIds = (value: unknown): number[] => {
+      if (!Array.isArray(value)) return [];
+      const ids = value.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0);
+      // rgAppsInCart 偶尔同一个 appId 出现多次（不同 package），这里去重
+      return [...new Set(ids)];
+    };
+    return { cartIds: toIds(data.rgAppsInCart), wishlistIds: toIds(data.rgWishlist) };
+  } catch {
+    return null;
+  }
+}
+
+/** 商店应用页地址。故意不带 cc：加购必须用账号所在区域对应的 package，和网页上点「添加至购物车」一致 */
+export function buildStoreAppUrl(appId: number): string {
+  return `${STORE}/app/${appId}/`;
+}
+
+export interface AddToCartForm {
+  /** 该区域对应的 packageid */
+  subid: string;
+  sessionid: string;
+  snr: string;
+  originatingSnr: string;
+}
+
+/** 从商店应用页里摘出「添加至购物车」表单的隐藏字段；没有这个表单说明不能直接加购 */
+export function parseAddToCartForm(html: string): AddToCartForm | null {
+  const form = html.match(/<form[^>]*name="add_to_cart_\d+"[^>]*>([\s\S]*?)<\/form>/i);
+  if (!form) return null;
+  const body = form[1];
+  const read = (name: string): string => {
+    const after = body.match(new RegExp(`name="${name}"[^>]*value="([^"]*)"`, "i"));
+    if (after) return after[1];
+    const before = body.match(new RegExp(`value="([^"]*)"[^>]*name="${name}"`, "i"));
+    return before ? before[1] : "";
+  };
+  const subid = read("subid");
+  const sessionid = read("sessionid");
+  if (!subid || !sessionid) return null;
+  return { subid, sessionid, snr: read("snr"), originatingSnr: read("originating_snr") };
+}
+
+/** 应用页没给出加购表单时，翻译成用户能看懂的原因 */
+export function explainCartUnavailable(html: string): string {
+  if (/id="login_form"|Please sign in|请先登录/i.test(html)) {
+    return "Steam 登录状态已失效，请到「账号」页重新登录后再试";
+  }
+  if (/already own|已在您的库中|已经拥有/i.test(html)) {
+    return "你已经拥有这款游戏，无需加入购物车";
+  }
+  if (/free to play|免费开玩|免费游玩/i.test(html)) {
+    return "这是免费开玩的游戏，无需加入购物车";
+  }
+  if (/not available in your (country|region)|当前地区不可用|不在您所在地区/i.test(html)) {
+    return "该游戏在当前区域不可购买";
+  }
+  return "没有找到可加入购物车的版本，可能已拥有、已下架或当前区域不可购买";
+}
+
 /** Steam OpenID 登录地址（桌面端主进程使用） */
 export function buildOpenIdAuthUrl(realm: string, returnTo: string): string {
   const params = new URLSearchParams({

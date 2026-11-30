@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Deal, PricePoint, WatchEntry } from "@radar/core";
 import { REGIONS, convertMoney, formatCountdown, formatMoney, moneyToInput, validateMoneyInput } from "@radar/core";
-import { Bell, BellOff, Check, Clock, ExternalLink, MessageSquare, Star, Tag, TrendingDown, X } from "lucide-react";
+import { Bell, BellOff, Check, Clock, ExternalLink, Loader2, MessageSquare, ShoppingCart, Star, Tag, TrendingDown, X } from "lucide-react";
 import { api } from "../lib/client";
 import { Img } from "./Img";
 import { PlatformIcons, platformLabel } from "./PlatformIcons";
@@ -24,6 +24,11 @@ interface DetailPanelProps {
   onSaveTarget: (appId: number, targetPrice?: number) => void;
   onSaveNote: (appId: number, note: string) => void;
   onNotifyAny: (appId: number, value: boolean) => void;
+  /** 登录后才显示「添加到购物车」按钮 */
+  canAddToCart?: boolean;
+  inCart?: boolean;
+  cartBusy?: boolean;
+  onAddToCart?: (deal: Deal) => void;
 }
 
 export function DetailPanel({
@@ -41,6 +46,10 @@ export function DetailPanel({
   onSaveTarget,
   onSaveNote,
   onNotifyAny,
+  canAddToCart,
+  inCart,
+  cartBusy,
+  onAddToCart,
 }: DetailPanelProps) {
   const [details, setDetails] = useState<Deal | null>(null);
   const [target, setTarget] = useState(moneyToInput(entry?.targetPrice));
@@ -202,6 +211,17 @@ export function DetailPanel({
               <Star size={14} fill={entry ? "currentColor" : "none"} />
               {entry ? "已关注 · 取消" : "加入关注"}
             </button>
+            {canAddToCart && deal.finalPrice !== 0 && (
+              <button
+                type="button"
+                className={`btn ${inCart ? "" : "btn--primary"}`}
+                disabled={cartBusy || inCart}
+                onClick={() => onAddToCart?.(deal)}
+              >
+                {cartBusy ? <Loader2 size={14} className="spin" /> : inCart ? <Check size={14} /> : <ShoppingCart size={14} />}
+                {inCart ? "已在购物车" : cartBusy ? "正在加入…" : "添加到购物车"}
+              </button>
+            )}
             <button type="button" className="btn" onClick={() => void api.openStore(deal.appId)}>
               <ExternalLink size={14} />
               在 Steam 打开

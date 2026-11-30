@@ -1,5 +1,6 @@
 import type { TranslationResult } from "./translate";
 import type {
+  AddToCartResult,
   AppNotification,
   Deal,
   LibraryGame,
@@ -29,6 +30,7 @@ export interface RadarInvokeMap {
   details: { payload: { appId: number }; result: Deal | null };
   detailsZh: { payload: { appId: number }; result: Deal | null };
   steamMarks: { payload: { steamId?: string }; result: SteamMarks | null };
+  addToCart: { payload: { appId: number }; result: AddToCartResult };
   reviews: { payload: { appId: number; next?: Record<string, string>; language?: string }; result: ReviewPage };
   translate: { payload: { text: string; target?: string }; result: TranslationResult };
   openExternal: { payload: { url: string }; result: void };

@@ -1,4 +1,5 @@
 import type {
+  AddToCartResult,
   AppInfo,
   Deal,
   LibraryGame,
@@ -31,6 +32,7 @@ export const api = {
   // 鸿蒙等精简宿主可能没有中文名接口：属于可选增强，失败时按“没有数据”处理
   detailsZh: (appId: number) => invoke("detailsZh", { appId }).catch(() => null) as Promise<Deal | null>,
   steamMarks: (steamId?: string) => invoke("steamMarks", { steamId }) as Promise<SteamMarks | null>,
+  addToCart: (appId: number) => invoke("addToCart", { appId }) as Promise<AddToCartResult>,
   reviews: (appId: number, next?: Record<string, string>, language?: string) =>
     invoke("reviews", { appId, next, language }) as Promise<ReviewPage>,
   translate: (text: string, target = "zh-CN") => invoke("translate", { text, target }) as Promise<TranslationResult>,

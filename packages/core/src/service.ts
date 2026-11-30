@@ -24,7 +24,12 @@ import {
   buildReviewsMoreUrl,
   buildStoreSearchUrl,
   buildReviewsUrl,
+  buildStoreAppUrl,
+  buildUserDataUrl,
   buildWishlistDataUrl,
+  explainCartUnavailable,
+  parseAddToCartForm,
+  parseUserData,
   parseAppDetails,
   parseFeaturedSpecials,
   parseSearchPayload,
@@ -38,6 +43,7 @@ import {
 } from "./steam";
 import type { RadarStore } from "./store";
 import type {
+  AddToCartResult,
   AppNotification,
   Deal,
   HttpClient,
@@ -519,24 +525,101 @@ export class RadarService {
     return patched;
   }
 
-  /** 登录后的收藏/购物车标记：愿望单来自 wishlistdata，购物车解析商店购物车页面 */
+  /**
+   * 登录后的收藏/购物车标记。
+   * 优先用登录态的 dynamicstore/userdata（购物车 + 愿望单一次拿全，也不要求愿望单公开）；
+   * 会话失效时退回「公开 wishlistdata + 购物车页面」的旧路径。
+   */
   async steamMarks(steamId: string): Promise<SteamMarks> {
-    let wishlist: WishlistItem[] = [];
-    try {
-      wishlist = await this.steamWishlist(steamId);
-    } catch {
-      wishlist = [];
-    }
+    let wishlistIds: number[] = [];
     let cartIds: number[] = [];
+    let fromUserData = false;
     try {
-      const body = await this.http("https://store.steampowered.com/cart/");
-      cartIds = parseCartLineItems(body);
+      const data = parseUserData(await this.http(buildUserDataUrl(Date.now())));
+      if (data) {
+        wishlistIds = data.wishlistIds;
+        cartIds = data.cartIds;
+        fromUserData = true;
+      }
     } catch {
-      cartIds = [];
+      fromUserData = false;
     }
-    const marks: SteamMarks = { wishlistIds: wishlist.map((item) => item.appId), cartIds, at: Date.now() };
+    if (!fromUserData) {
+      try {
+        wishlistIds = (await this.steamWishlist(steamId)).map((item) => item.appId);
+      } catch {
+        wishlistIds = [];
+      }
+      try {
+        cartIds = parseCartLineItems(await this.http("https://store.steampowered.com/cart/"));
+      } catch {
+        cartIds = [];
+      }
+    }
+    const marks: SteamMarks = { wishlistIds, cartIds, at: Date.now() };
     this.store.setSteamMarks(marks);
     return marks;
+  }
+
+  /**
+   * 把游戏加入 Steam 购物车：先读应用页拿到该区域的 packageid 与会话 sessionid，
+   * 再按网页上「添加至购物车」按钮的方式 POST /cart/addtocart。
+   * 用的是登录窗口留下的商店 Cookie（net.fetch 默认会话），所以购物车跟着账号走，
+   * Steam 客户端里也能看到。
+   */
+  async addToCart(appId: number): Promise<AddToCartResult> {
+    const pageUrl = buildStoreAppUrl(appId);
+    const page = await this.http(pageUrl);
+    const form = parseAddToCartForm(page);
+    if (!form) throw new Error(explainCartUnavailable(page));
+    const body = new URLSearchParams({
+      snr: form.snr || "1_5_9__403",
+      originating_snr: form.originatingSnr || "1_direct-navigation__",
+      action: "add_to_cart",
+      sessionid: form.sessionid,
+      subid: form.subid,
+    }).toString();
+    const cartHtml = await this.http("https://store.steampowered.com/cart/addtocart?redirect=1", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        // 浏览器提交表单一定带这两个头，Steam 会检查来源
+        referer: pageUrl,
+        origin: "https://store.steampowered.com",
+      },
+      body,
+    });
+    let cartIds = await this.readCartIds(cartHtml);
+    if (!cartIds.includes(appId)) {
+      // userdata 可能比写入慢一拍，再确认一次
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      cartIds = await this.readCartIds();
+    }
+    if (!cartIds.includes(appId)) {
+      if (/id="login_form"|Please sign in/i.test(cartHtml)) {
+        throw new Error("Steam 登录状态已失效，请到「账号」页重新登录后再试");
+      }
+      throw new Error("Steam 没有把这款游戏加进购物车：可能当前区域不可购买、已在库中，或稍后重试");
+    }
+    const previous = this.store.steamMarks;
+    this.store.setSteamMarks({
+      wishlistIds: previous?.wishlistIds ?? [],
+      cartIds,
+      at: Date.now(),
+    });
+    return { appId, added: true, cartIds };
+  }
+
+  /** 购物车内容：优先登录态的 userdata，拿不到时退回解析购物车页面 */
+  private async readCartIds(fallbackHtml?: string): Promise<number[]> {
+    try {
+      const data = parseUserData(await this.http(buildUserDataUrl(Date.now())));
+      if (data) return data.cartIds;
+    } catch {
+      // 未登录或网络异常：走页面解析
+    }
+    const html = fallbackHtml ?? (await this.http("https://store.steampowered.com/cart/"));
+    return parseCartLineItems(html);
   }
 
   async loadDetails(appId: number): Promise<Deal | null> {

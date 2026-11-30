@@ -22,6 +22,7 @@
 | `updateSettings` | `{ patch }` | `Settings` |
 | `search` | `{ term }` | `SearchHit[]`（term < 2 字符返回空） |
 | `details` | `{ appId }` | `Deal \| null` |
+| `addToCart` | `{ appId }` | `{ appId, added, cartIds }`（需登录；按商店页里的 packageid 与 sessionid 提交，返回购物车最新 appId 列表） |
 | `reviews` | `{ appId, next?, language? }` | `{ reviews, next?, hasMore }`（Steam 官方排序；language 默认国区 schinese，`all` 为全部语言） |
 | `translate` | `{ text, target? }` | `{ text, engine }`（免费在线翻译，target 默认 zh-CN） |
 | `openExternal` | `{ url }` | — |

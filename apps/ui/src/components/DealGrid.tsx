@@ -15,9 +15,28 @@ interface DealGridProps {
   fx?: { home: string; rates?: Record<string, number> };
   wishlistIds?: Set<number>;
   cartIds?: Set<number>;
+  canAddToCart?: boolean;
+  cartBusyId?: number | null;
+  onAddToCart?: (deal: Deal) => void;
 }
 
-export function DealGrid({ deals, watchIds, lowIds, currency, loading, offline, onSelect, onToggleWatch, onRefresh, fx, wishlistIds, cartIds }: DealGridProps) {
+export function DealGrid({
+  deals,
+  watchIds,
+  lowIds,
+  currency,
+  loading,
+  offline,
+  onSelect,
+  onToggleWatch,
+  onRefresh,
+  fx,
+  wishlistIds,
+  cartIds,
+  canAddToCart,
+  cartBusyId,
+  onAddToCart,
+}: DealGridProps) {
   if (loading) {
     return (
       <div className="grid" aria-busy="true">
@@ -68,6 +87,9 @@ export function DealGrid({ deals, watchIds, lowIds, currency, loading, offline, 
           fx={fx}
           wishlisted={wishlistIds?.has(deal.appId)}
           inCart={cartIds?.has(deal.appId)}
+          canAddToCart={canAddToCart}
+          cartBusy={cartBusyId === deal.appId}
+          onAddToCart={onAddToCart}
         />
       ))}
     </div>

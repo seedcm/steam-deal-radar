@@ -1,7 +1,7 @@
 import { memo } from "react";
 import type { Deal } from "@radar/core";
 import { convertMoney, formatCountdown, formatMoney } from "@radar/core";
-import { Star, ThumbsUp } from "lucide-react";
+import { Check, Loader2, ShoppingCart, Star, ThumbsUp } from "lucide-react";
 import { Img } from "./Img";
 import { PlatformIcons } from "./PlatformIcons";
 
@@ -17,13 +17,32 @@ interface DealCardProps {
   /** 登录后：已在愿望单 / 已在购物车 */
   wishlisted?: boolean;
   inCart?: boolean;
+  /** 登录后显示「添加到购物车」，未登录时不渲染 */
+  canAddToCart?: boolean;
+  cartBusy?: boolean;
+  onAddToCart?: (deal: Deal) => void;
 }
 
-export const DealCard = memo(function DealCard({ deal, watched, isLow, currency, onSelect, onToggleWatch, fx, wishlisted, inCart }: DealCardProps) {
+export const DealCard = memo(function DealCard({
+  deal,
+  watched,
+  isLow,
+  currency,
+  onSelect,
+  onToggleWatch,
+  fx,
+  wishlisted,
+  inCart,
+  canAddToCart,
+  cartBusy,
+  onAddToCart,
+}: DealCardProps) {
   const finalText = deal.finalPriceText ?? formatMoney(deal.finalPrice, deal.currency ?? currency);
   const originalText = deal.originalPriceText ?? formatMoney(deal.originalPrice, deal.currency ?? currency);
   const countdown = formatCountdown(deal.discountEndsAt);
   const discounted = deal.discountPercent > 0;
+  // 免费开玩的游戏没有可加购的 package，不显示按钮
+  const isFree = deal.finalPrice === 0;
 
   return (
     <div
@@ -60,6 +79,28 @@ export const DealCard = memo(function DealCard({ deal, watched, isLow, currency,
         >
           <Star size={15} fill={watched ? "currentColor" : "none"} />
         </button>
+        {canAddToCart && !isFree && (
+          <button
+            type="button"
+            className={`star card-cart ${inCart ? "is-on" : ""}`}
+            aria-label={inCart ? `${deal.name} 已在购物车` : `把 ${deal.name} 加入购物车`}
+            aria-pressed={Boolean(inCart)}
+            disabled={cartBusy || inCart}
+            title={inCart ? "已在购物车" : "添加到购物车"}
+            onClick={(event) => {
+              event.stopPropagation();
+              onAddToCart?.(deal);
+            }}
+          >
+            {cartBusy ? (
+              <Loader2 size={15} className="spin" />
+            ) : inCart ? (
+              <Check size={15} />
+            ) : (
+              <ShoppingCart size={15} />
+            )}
+          </button>
+        )}
       </div>
 
       <div className="card__body">

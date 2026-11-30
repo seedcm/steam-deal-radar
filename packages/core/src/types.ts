@@ -152,6 +152,13 @@ export interface SteamMarks {
   at: number;
 }
 
+/** 加入购物车的结果（cartIds 为操作后购物车里的全部 appId） */
+export interface AddToCartResult {
+  appId: number;
+  added: boolean;
+  cartIds: number[];
+}
+
 export interface Snapshot {
   steamAccount: SteamAccount | null;
   steamMarks: SteamMarks | null;

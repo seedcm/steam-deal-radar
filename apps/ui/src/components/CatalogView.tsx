@@ -21,6 +21,9 @@ interface CatalogViewProps {
   regionKey?: string;
   wishlistIds?: Set<number>;
   cartIds?: Set<number>;
+  canAddToCart?: boolean;
+  cartBusyId?: number | null;
+  onAddToCart?: (deal: Deal) => void;
 }
 
 /** 全部游戏 / 免费游戏：Steam 商店目录，按好评排序，可搜索、按类别筛选 */
@@ -37,6 +40,9 @@ export function CatalogView({
   regionKey = "",
   wishlistIds,
   cartIds,
+  canAddToCart,
+  cartBusyId,
+  onAddToCart,
 }: CatalogViewProps) {
   const [items, setItems] = useState<Deal[]>([]);
   const [page, setPage] = useState(0);
@@ -149,6 +155,9 @@ export function CatalogView({
               fx={fx}
               wishlisted={wishlistIds?.has(deal.appId)}
               inCart={cartIds?.has(deal.appId)}
+              canAddToCart={canAddToCart}
+              cartBusy={cartBusyId === deal.appId}
+              onAddToCart={onAddToCart}
             />
           ))}
         </div>

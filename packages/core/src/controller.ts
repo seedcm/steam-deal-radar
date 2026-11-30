@@ -205,6 +205,14 @@ export class RadarController {
         this.emit({ type: "snapshot", snapshot: this.service.snapshot() });
         return marks;
       }
+      case "addToCart": {
+        const { appId } = (payload ?? {}) as { appId?: number };
+        if (!Number.isFinite(appId) || !appId || appId <= 0) throw new Error("appId 不合法");
+        if (!this.service.store.steamAccount) throw new Error("请先在「账号」页登录 Steam，再使用购物车功能");
+        const result = await this.service.addToCart(appId);
+        this.emit({ type: "snapshot", snapshot: this.service.snapshot() });
+        return result;
+      }
       case "detailsZh": {
         const { appId } = payload as { appId: number };
         return this.service.loadDetailsZh(appId);

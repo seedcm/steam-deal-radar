@@ -250,6 +250,14 @@ export default function App() {
     setSelectedFallback(null);
   }, []);
 
+  // 全部游戏 / 免费游戏来自 Steam 商店目录，不在本地折扣快照里，也不是关注条目。
+  // 这类卡片必须把点击到的对象留作兜底，否则 selectedDeal 算不出东西，
+  // 下面的「详情消失就关闭抽屉」effect 会立刻把抽屉关掉，表现成点了没反应。
+  const openCatalogDeal = useCallback((deal: Deal) => {
+    setSelectedId(deal.appId);
+    setSelectedFallback(deal);
+  }, []);
+
   const inspectHit = useCallback(async (hit: SearchHit) => {
     const base = hitToDeal(hit);
     setSelectedId(hit.appId);
@@ -267,6 +275,25 @@ export default function App() {
       void radar.toggleWatch(deal);
     },
     [radar.toggleWatch],
+  );
+
+  // 登录后才能加购：走的是登录窗口留下的商店会话，购物车跟着账号走
+  const [cartBusyId, setCartBusyId] = useState<number | null>(null);
+  const canAddToCart = Boolean(snapshot?.steamAccount);
+  const handleAddToCart = useCallback(
+    async (deal: Deal) => {
+      if (cartBusyId === deal.appId) return;
+      setCartBusyId(deal.appId);
+      try {
+        await api.addToCart(deal.appId);
+        radar.toast(`${deal.name} 已加入购物车，可在 Steam 客户端查看`, "success");
+      } catch (error) {
+        radar.toast(error instanceof Error ? error.message : "加入购物车失败", "error");
+      } finally {
+        setCartBusyId(null);
+      }
+    },
+    [cartBusyId, radar.toast],
   );
 
   const ensureWatched = useCallback(
@@ -571,7 +598,7 @@ export default function App() {
                   currency={currency}
                   watchIds={watchIds}
                   lowIds={lowIds}
-                  onSelect={openDeal}
+                  onSelect={openCatalogDeal}
                   onToggleWatch={handleToggleWatch}
                   fx={fx}
                   category={category}
@@ -579,6 +606,9 @@ export default function App() {
                   key={`free-${settings?.country ?? ""}`}
                   wishlistIds={wishlistIdSet}
                   cartIds={cartIdSet}
+                  canAddToCart={canAddToCart}
+                  cartBusyId={cartBusyId}
+                  onAddToCart={(deal) => void handleAddToCart(deal)}
                 />
               )}
 
@@ -627,6 +657,9 @@ export default function App() {
                   fx={fx}
                   wishlistIds={wishlistIdSet}
                   cartIds={cartIdSet}
+                  canAddToCart={canAddToCart}
+                  cartBusyId={cartBusyId}
+                  onAddToCart={(deal) => void handleAddToCart(deal)}
                 />
               )}
             </>
@@ -638,7 +671,7 @@ export default function App() {
               currency={currency}
               watchIds={watchIds}
               lowIds={lowIds}
-              onSelect={openDeal}
+              onSelect={openCatalogDeal}
               onToggleWatch={handleToggleWatch}
               fx={fx}
               category={category}
@@ -646,6 +679,9 @@ export default function App() {
               key={`catalog-${settings?.country ?? ""}`}
               wishlistIds={wishlistIdSet}
               cartIds={cartIdSet}
+              canAddToCart={canAddToCart}
+              cartBusyId={cartBusyId}
+              onAddToCart={(deal) => void handleAddToCart(deal)}
             />
           )}
 
@@ -655,6 +691,9 @@ export default function App() {
               platform={radar.appInfo?.platform ?? "web"}
               onLogin={loginSteam}
               onLogout={logoutSteam}
+              cartIds={snapshot?.steamMarks?.cartIds ?? []}
+              onOpenCart={() => void api.openExternal("https://store.steampowered.com/cart/")}
+              onRefreshMarks={() => void refreshSteamLists()}
             />
           )}
 
@@ -731,6 +770,10 @@ export default function App() {
           onSaveTarget={(appId, targetPrice) => void saveTarget(appId, targetPrice)}
           onSaveNote={(appId, note) => void saveNote(appId, note)}
           onNotifyAny={(appId, value) => void setNotifyAny(appId, value)}
+          canAddToCart={canAddToCart}
+          inCart={cartIdSet.has(selectedDeal.appId)}
+          cartBusy={cartBusyId === selectedDeal.appId}
+          onAddToCart={(deal) => void handleAddToCart(deal)}
         />
       )}
 

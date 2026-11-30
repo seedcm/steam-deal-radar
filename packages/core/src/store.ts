@@ -121,6 +121,10 @@ export class RadarStore {
     this.scheduleSave(50);
   }
 
+  get steamMarks(): SteamMarks | null {
+    return this.state.steamMarks;
+  }
+
   setSteamMarks(marks: SteamMarks | null): void {
     this.state = { ...this.state, steamMarks: marks };
     this.scheduleSave(50);
