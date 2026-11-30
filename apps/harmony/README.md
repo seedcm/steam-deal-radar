@@ -5,7 +5,7 @@
 - 界面复用仓库里的 `apps/ui` 构建产物（React + Vite），通过 `rawfile/web/` 加载；
 - 抓取、解析、持久化、提醒判断、系统通知全部在 ArkTS 侧完成，不依赖 Node.js；
 - 状态 JSON 与 `packages/core/src/store.ts` 的 `PersistedState` 主要字段同构，桌面端导出的备份可以直接导入（桌面端多出的 Steam 登录/购物车标记会被忽略）；
-- 功能与桌面端 1.8.0 对齐：折扣、关注提醒、离线缓存、评价、翻译、备份导入导出全部可用；**Steam 登录与「添加到购物车」仅桌面端支持**（依赖应用内登录窗口留下的商店会话），鸿蒙端界面会自动隐藏这些入口。
+- 功能与桌面端 1.8.1 对齐：折扣、关注提醒、离线缓存、评价、翻译、备份导入导出全部可用；**Steam 登录与「添加到购物车」仅桌面端支持**（依赖应用内登录窗口留下的商店会话），鸿蒙端界面会自动隐藏这些入口。
 
 ---
 
@@ -23,7 +23,7 @@
 ```json5
 // AppScope/app.json5
 bundleName: "com.steamdealradar.app"
-versionName: "1.8.0"
+versionName: "1.8.1"
 versionCode: 10800
 
 // build-profile.json5（工程级 + product）

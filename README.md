@@ -38,9 +38,9 @@ Steam 的折扣页需要一直开着浏览器、刷新、翻页，而且没有�
 
 | 平台 | 形态 | 状态 |
 | --- | --- | --- |
-| Windows 10/11 | NSIS 安装包 `SteamDealRadar-1.8.0-x64-setup.exe`（+ 免安装目录） | ✅ 已在 GitHub Actions 构建 |
-| Linux x64 | AppImage `steam-deal-radar-1.8.0-x86_64.AppImage`（deb 可选） | ✅ 已在本机构建并运行验证 |
-| macOS 11+ | 未签名 zip `SteamDealRadar-1.8.0-<arch>-mac.zip`（x64 / arm64） | ✅ 已在 GitHub Actions 构建，未签名 |
+| Windows 10/11 | NSIS 安装包 `SteamDealRadar-1.8.1-x64-setup.exe`（+ 免安装目录） | ✅ 已在 GitHub Actions 构建 |
+| Linux x64 | AppImage `steam-deal-radar-1.8.1-x86_64.AppImage`（deb 可选） | ✅ 已在本机构建并运行验证 |
+| macOS 11+ | 未签名 zip `SteamDealRadar-1.8.1-<arch>-mac.zip`（x64 / arm64） | ✅ 已在 GitHub Actions 构建，未签名 |
 | HarmonyOS NEXT (API 12+) | ArkTS 工程，DevEco Studio 构建 HAP | ✅ 工程已提供，需本机用 DevEco 签名构建 |
 | 浏览器 | `npm run dev:ui` 预览（仅开发用） | ✅ |
 
@@ -65,7 +65,7 @@ npm run dist:linux   # 打 Linux AppImage → release/
 npm run dist:win     # 打 Windows 安装包（需要在 Windows 上执行）
 ```
 
-打包产物在 `release/`：`steam-deal-radar-1.8.0-x86_64.AppImage`（Linux）、`SteamDealRadar-1.8.0-x64-setup.exe`（Windows）。
+打包产物在 `release/`：`steam-deal-radar-1.8.1-x86_64.AppImage`（Linux）、`SteamDealRadar-1.8.1-x64-setup.exe`（Windows）。
 
 Linux 的 `.deb` 需要系统里有 `libcrypt.so.1`（Arch 默认没有），用 `npm run dist:linux:deb -w @radar/desktop` 单独打；普通使用 AppImage 即可。
 
@@ -83,8 +83,8 @@ Linux 的 `.deb` 需要系统里有 `libcrypt.so.1`（Arch 默认没有），用
 
 ```bash
 cd steam-deal-radar
-chmod +x release/steam-deal-radar-1.8.0-x86_64.AppImage
-./release/steam-deal-radar-1.8.0-x86_64.AppImage
+chmod +x release/steam-deal-radar-1.8.1-x86_64.AppImage
+./release/steam-deal-radar-1.8.1-x86_64.AppImage
 ```
 
 首次运行如果报 `dlopen(): error loading libfuse.so.2`，说明系统没装 FUSE2（Arch / Omarchy 默认如此），二选一：
@@ -92,7 +92,7 @@ chmod +x release/steam-deal-radar-1.8.0-x86_64.AppImage
 ```bash
 sudo pacman -S fuse2            # Arch 系，一次性装好依赖
 # 或者完全不解压安装，直接以解包模式运行：
-./release/steam-deal-radar-1.8.0-x86_64.AppImage --appimage-extract-and-run
+./release/steam-deal-radar-1.8.1-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### 方式二：安装到应用菜单（推荐，免 sudo、免 FUSE）
@@ -131,7 +131,7 @@ npm run dev:desktop      # 构建界面 + 启动 Electron
 
 ## 在 Windows 上安装
 
-安装包在 `release/SteamDealRadar-1.8.0-x64-setup.exe`（约 108 MB，x64，Windows 10/11）。
+安装包在 `release/SteamDealRadar-1.8.1-x64-setup.exe`（约 108 MB，x64，Windows 10/11）。
 
 1. 把 `setup.exe` 拷到 Windows 上，双击运行。
 2. 因为这是本地构建、**没有购买代码签名证书**，Windows SmartScreen 可能提示「Windows 已保护你的电脑」：
